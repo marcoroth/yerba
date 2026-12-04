@@ -889,7 +889,7 @@ impl EntryGroup {
 pub(crate) fn collect_blank_line_edits(node: &SyntaxNode, blank_lines: usize, edits: &mut Vec<(TextRange, String)>) {
   use crate::syntax::preceding_whitespace_token;
 
-  if let Some(whitespace_token) = preceding_whitespace_token(node) {
+  if let Some(whitespace_token) = preceding_whitespace_token(node).map(leading_comment_whitespace) {
     let whitespace_text = whitespace_token.text();
     let newline_count = whitespace_text.chars().filter(|character| *character == '\n').count();
 
@@ -902,6 +902,34 @@ pub(crate) fn collect_blank_line_edits(node: &SyntaxNode, blank_lines: usize, ed
 
       edits.push((whitespace_token.text_range(), new_whitespace));
     }
+  }
+}
+
+fn leading_comment_whitespace(whitespace_token: SyntaxToken) -> SyntaxToken {
+  let mut current = whitespace_token;
+
+  loop {
+    if current.text().matches('\n').count() != 1 {
+      return current;
+    }
+
+    let Some(comment) = current.prev_sibling_or_token().and_then(|sibling| sibling.into_token()) else {
+      return current;
+    };
+
+    if comment.kind() != SyntaxKind::COMMENT {
+      return current;
+    }
+
+    let Some(previous) = comment.prev_sibling_or_token().and_then(|sibling| sibling.into_token()) else {
+      return current;
+    };
+
+    if previous.kind() != SyntaxKind::WHITESPACE || !previous.text().contains('\n') {
+      return current;
+    }
+
+    current = previous;
   }
 }
 

@@ -370,7 +370,6 @@ fn test_blank_lines_map_with_comments() {
       # Database config
       host: localhost
       port: 5432
-
       # App name
       name: myapp
     "}
@@ -873,6 +872,138 @@ fn test_blank_lines_overlapping_filters_normalize_existing_extra_blank_lines() {
 
       arguments:
         - name: source
+    "}
+  );
+}
+
+#[test]
+fn test_blank_lines_keeps_comment_above_sequence_item_attached() {
+  let mut document = parse(indoc! {r#"
+    ---
+    - name: "Alpha"
+    # About Zed
+    - name: "Zed"
+  "#});
+
+  document.enforce_blank_lines("", 1).unwrap();
+
+  assert_eq!(
+    document.to_string(),
+    indoc! {r#"
+      ---
+      - name: "Alpha"
+
+      # About Zed
+      - name: "Zed"
+    "#}
+  );
+}
+
+#[test]
+fn test_blank_lines_normalizes_gap_above_attached_comment() {
+  let mut document = parse(indoc! {"
+    - id: a
+
+
+    # about b
+    - id: b
+  "});
+
+  document.enforce_blank_lines("", 1).unwrap();
+
+  assert_eq!(
+    document.to_string(),
+    indoc! {"
+      - id: a
+
+      # about b
+      - id: b
+    "}
+  );
+}
+
+#[test]
+fn test_blank_lines_keeps_multi_line_comment_above_map_entry_attached() {
+  let mut document = parse(indoc! {"
+    a: 1
+    # first
+    # second
+    b: 2
+  "});
+
+  document.enforce_blank_lines("", 1).unwrap();
+
+  assert_eq!(
+    document.to_string(),
+    indoc! {"
+      a: 1
+
+      # first
+      # second
+      b: 2
+    "}
+  );
+}
+
+#[test]
+fn test_blank_lines_keeps_comment_above_nested_sequence_item_attached() {
+  let mut document = parse(indoc! {"
+    items:
+      - id: a
+      # about b
+      - id: b
+  "});
+
+  document.enforce_blank_lines("items", 1).unwrap();
+
+  assert_eq!(
+    document.to_string(),
+    indoc! {"
+      items:
+        - id: a
+
+        # about b
+        - id: b
+    "}
+  );
+}
+
+#[test]
+fn test_blank_lines_leaves_trailing_comment_on_previous_item() {
+  let mut document = parse(indoc! {"
+    - id: a # about a
+    - id: b
+  "});
+
+  document.enforce_blank_lines("", 1).unwrap();
+
+  assert_eq!(
+    document.to_string(),
+    indoc! {"
+      - id: a # about a
+
+      - id: b
+    "}
+  );
+}
+
+#[test]
+fn test_blank_lines_removes_gap_above_attached_comment() {
+  let mut document = parse(indoc! {"
+    - id: a
+
+    # about b
+    - id: b
+  "});
+
+  document.enforce_blank_lines("", 0).unwrap();
+
+  assert_eq!(
+    document.to_string(),
+    indoc! {"
+      - id: a
+      # about b
+      - id: b
     "}
   );
 }

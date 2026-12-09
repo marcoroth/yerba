@@ -496,18 +496,9 @@ impl Document {
         SyntaxKind::DOUBLE_QUOTED_SCALAR => return Some("double"),
 
         SyntaxKind::BLOCK_SCALAR => {
-          let text = element.as_node()?.text().to_string();
-          let header = text.lines().next().unwrap_or("").trim();
+          let header = parse_block_scalar_node_header(element.as_node()?)?;
 
-          return match header {
-            "|-" => Some("literal"),
-            "|" => Some("literal-clip"),
-            "|+" => Some("literal-keep"),
-            ">-" => Some("folded"),
-            ">" => Some("folded-clip"),
-            ">+" => Some("folded-keep"),
-            _ => None,
-          };
+          return Some(header.quote_style_name());
         }
 
         _ => {}

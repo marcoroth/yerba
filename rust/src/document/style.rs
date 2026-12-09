@@ -820,184 +820,163 @@ impl Document {
     let mut warnings: Vec<String> = Vec::new();
 
     for element in self.root.descendants_with_tokens() {
-      if let Some(token) = element.into_token() {
-        if !scope_ranges.iter().any(|range| range.contains_range(token.text_range())) {
-          continue;
-        }
-
-        if is_map_key(&token) {
-          continue;
-        }
-
-        let current_kind = token.kind();
-        let is_block_scalar_target = style.is_block_scalar();
-
-        let is_inline_scalar = matches!(
-          current_kind,
-          SyntaxKind::PLAIN_SCALAR | SyntaxKind::DOUBLE_QUOTED_SCALAR | SyntaxKind::SINGLE_QUOTED_SCALAR
-        );
-
-        let is_block_scalar_text = current_kind == SyntaxKind::BLOCK_SCALAR_TEXT;
-
-        if !is_inline_scalar && !is_block_scalar_text {
-          continue;
-        }
-
-        if is_block_scalar_text && is_block_scalar_target {
-          if let Some(parent) = token.parent() {
-            if parent.kind() == SyntaxKind::BLOCK_SCALAR {
-              let parent_text = parent.text().to_string();
-              let target_header = style.block_header();
-              let current_header = parent_text.lines().next().unwrap_or("");
-
-              if current_header != target_header {
-                let content = parent_text.strip_prefix(current_header).unwrap_or(&parent_text);
-                let new_text = format!("{}{}", target_header, content);
-
-                edits.push((parent.text_range(), new_text));
-              }
-            }
+      match element {
+        rowan::NodeOrToken::Node(node) if node.kind() == SyntaxKind::BLOCK_SCALAR => {
+          if !scope_ranges.iter().any(|range| range.contains_range(node.text_range())) {
+            continue;
           }
 
-          continue;
-        }
+          if node.ancestors().any(|ancestor| ancestor.kind() == SyntaxKind::BLOCK_MAP_KEY) {
+            continue;
+          }
 
-        if is_block_scalar_text && !is_block_scalar_target {
+          if let Some((target_style, target_chomping)) = style.block_style_and_chomping() {
+            let current_header = block_scalar_header_text(&node);
+
+            if let Some(new_header) = rewrite_block_scalar_header(&current_header, target_style, target_chomping) {
+              if new_header != current_header {
+                let header_end = node.text_range().start() + rowan::TextSize::from(current_header.len() as u32);
+
+                edits.push((TextRange::new(node.text_range().start(), header_end), new_header));
+              }
+            }
+
+            continue;
+          }
+
           if selector.is_none() || selector == Some("") {
             continue;
           }
 
-          if let Some(parent) = token.parent() {
-            if parent.kind() == SyntaxKind::BLOCK_SCALAR {
-              let raw_text = token.text().to_string();
-              let lines: Vec<&str> = raw_text.lines().collect();
+          let extracted = extract_block_scalar(&node);
+          let is_multiline = extracted.contains('\n');
 
-              let min_indent = lines
-                .iter()
-                .filter(|line| !line.trim().is_empty())
-                .map(|line| line.len() - line.trim_start().len())
-                .min()
-                .unwrap_or(0);
+          let new_text = match style {
+            QuoteStyle::Double => format_scalar_value(&extracted, SyntaxKind::DOUBLE_QUOTED_SCALAR),
 
-              let dedented: String = lines
-                .iter()
-                .map(|line| if line.len() >= min_indent { &line[min_indent..] } else { line.trim() })
-                .collect::<Vec<_>>()
-                .join("\n");
+            QuoteStyle::Single => {
+              if is_multiline {
+                let offset: usize = node.text_range().start().into();
+                let line = line_at(&source, offset);
 
-              let trimmed = dedented.trim();
-              let is_multiline = trimmed.contains('\n');
+                warnings.push(format!(
+                  "line {}: skipped block scalar → single (multiline content can't be single-quoted)",
+                  line
+                ));
 
-              let new_text = match style {
-                QuoteStyle::Double => format_scalar_value(trimmed, SyntaxKind::DOUBLE_QUOTED_SCALAR),
+                continue;
+              }
 
-                QuoteStyle::Single => {
-                  if is_multiline {
-                    let offset: usize = token.text_range().start().into();
-                    let line = line_at(&source, offset);
+              let escaped = extracted.replace('\'', "''");
 
-                    warnings.push(format!(
-                      "line {}: skipped block scalar → single (multiline content can't be single-quoted)",
-                      line
-                    ));
-
-                    continue;
-                  }
-
-                  let escaped = trimmed.replace('\'', "''");
-
-                  format!("'{}'", escaped)
-                }
-
-                QuoteStyle::Plain => {
-                  let has_special_characters = trimmed.contains(':') || trimmed.contains('#') || trimmed.contains('"') || trimmed.contains('\'');
-
-                  if is_multiline || has_special_characters || needs_quoting(trimmed) {
-                    let offset: usize = token.text_range().start().into();
-                    let line = line_at(&source, offset);
-
-                    let reason = if is_multiline {
-                      "multiline content"
-                    } else if has_special_characters {
-                      "special characters"
-                    } else {
-                      "a value that needs quotes"
-                    };
-
-                    warnings.push(format!("line {}: skipped block scalar → plain ({} can't be plain)", line, reason));
-
-                    continue;
-                  }
-
-                  trimmed.to_string()
-                }
-
-                _ => continue,
-              };
-
-              edits.push((parent.text_range(), new_text));
+              format!("'{}'", escaped)
             }
-          }
 
-          continue;
+            QuoteStyle::Plain => {
+              let has_special_characters = extracted.contains(':') || extracted.contains('#') || extracted.contains('"') || extracted.contains('\'');
+
+              if is_multiline || has_special_characters || needs_quoting(&extracted) {
+                let offset: usize = node.text_range().start().into();
+                let line = line_at(&source, offset);
+
+                let reason = if is_multiline {
+                  "multiline content"
+                } else if has_special_characters {
+                  "special characters"
+                } else {
+                  "a value that needs quotes"
+                };
+
+                warnings.push(format!("line {}: skipped block scalar → plain ({} can't be plain)", line, reason));
+
+                continue;
+              }
+
+              extracted
+            }
+
+            _ => continue,
+          };
+
+          edits.push((node.text_range(), new_text));
         }
 
-        if is_inline_scalar && is_block_scalar_target {
+        rowan::NodeOrToken::Token(token) => {
+          if !scope_ranges.iter().any(|range| range.contains_range(token.text_range())) {
+            continue;
+          }
+
+          if is_map_key(&token) {
+            continue;
+          }
+
+          let current_kind = token.kind();
+          let is_block_scalar_target = style.is_block_scalar();
+
+          let is_inline_scalar = matches!(
+            current_kind,
+            SyntaxKind::PLAIN_SCALAR | SyntaxKind::DOUBLE_QUOTED_SCALAR | SyntaxKind::SINGLE_QUOTED_SCALAR
+          );
+
+          if !is_inline_scalar {
+            continue;
+          }
+
+          if is_block_scalar_target {
+            let raw_value = match raw_scalar_value(&token) {
+              Some(value) => value,
+              None => continue,
+            };
+
+            if is_yaml_non_string(&raw_value) {
+              continue;
+            }
+
+            let offset: usize = token.text_range().start().into();
+            let line_prefix = &source[line_start_at(&source, offset)..offset];
+            let indent = block_scalar_indent(line_prefix);
+            let indent_str = " ".repeat(indent);
+            let header = style.block_header();
+
+            let indented = raw_value
+              .lines()
+              .map(|line| if line.is_empty() { String::new() } else { format!("{}{}", indent_str, line) })
+              .collect::<Vec<_>>()
+              .join("\n");
+
+            let new_text = format!("{}\n{}", header, indented);
+
+            edits.push((token.text_range(), new_text));
+
+            continue;
+          }
+
+          let target_kind = style.to_syntax_kind();
+
+          if current_kind == target_kind {
+            continue;
+          }
+
           let raw_value = match raw_scalar_value(&token) {
             Some(value) => value,
             None => continue,
           };
 
-          if is_yaml_non_string(&raw_value) {
+          if current_kind == SyntaxKind::PLAIN_SCALAR && is_yaml_non_string(&raw_value) {
             continue;
           }
 
-          let offset: usize = token.text_range().start().into();
-          let line_prefix = &source[line_start_at(&source, offset)..offset];
-          let indent = block_scalar_indent(line_prefix);
-          let indent_str = " ".repeat(indent);
-          let header = style.block_header();
+          let new_text = match inline_quote_replacement(&raw_value, current_kind, style, token_in_flow_collection(&token)) {
+            Some(new_text) => new_text,
+            None => continue,
+          };
 
-          let indented = raw_value
-            .lines()
-            .map(|line| if line.is_empty() { String::new() } else { format!("{}{}", indent_str, line) })
-            .collect::<Vec<_>>()
-            .join("\n");
-
-          let new_text = format!("{}\n{}", header, indented);
-
-          edits.push((token.text_range(), new_text));
-
-          continue;
+          if new_text != token.text() {
+            edits.push((token.text_range(), new_text));
+          }
         }
 
-        if !is_inline_scalar {
-          continue;
-        }
-
-        let target_kind = style.to_syntax_kind();
-
-        if current_kind == target_kind {
-          continue;
-        }
-
-        let raw_value = match raw_scalar_value(&token) {
-          Some(value) => value,
-          None => continue,
-        };
-
-        if current_kind == SyntaxKind::PLAIN_SCALAR && is_yaml_non_string(&raw_value) {
-          continue;
-        }
-
-        let new_text = match inline_quote_replacement(&raw_value, current_kind, style, token_in_flow_collection(&token)) {
-          Some(new_text) => new_text,
-          None => continue,
-        };
-
-        if new_text != token.text() {
-          edits.push((token.text_range(), new_text));
-        }
+        _ => {}
       }
     }
 

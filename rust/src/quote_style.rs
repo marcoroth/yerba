@@ -69,18 +69,22 @@ impl std::str::FromStr for QuoteStyle {
   type Err = String;
 
   fn from_str(string: &str) -> Result<Self, Self::Err> {
+    if let Some(header) = crate::syntax::parse_block_scalar_header_indicators(string) {
+      return Ok(header.to_quote_style());
+    }
+
     let normalized = string.replace('_', "-");
 
     match normalized.as_str() {
       "plain" => Ok(QuoteStyle::Plain),
       "single" | "single-quoted" => Ok(QuoteStyle::Single),
       "double" | "double-quoted" => Ok(QuoteStyle::Double),
-      "literal" | "block-literal" | "|-" => Ok(QuoteStyle::Literal),
-      "literal-clip" | "|" => Ok(QuoteStyle::LiteralClip),
-      "literal-keep" | "|+" => Ok(QuoteStyle::LiteralKeep),
-      "folded" | "block-folded" | ">-" => Ok(QuoteStyle::Folded),
-      "folded-clip" | ">" => Ok(QuoteStyle::FoldedClip),
-      "folded-keep" | ">+" => Ok(QuoteStyle::FoldedKeep),
+      "literal" | "block-literal" => Ok(QuoteStyle::Literal),
+      "literal-clip" => Ok(QuoteStyle::LiteralClip),
+      "literal-keep" => Ok(QuoteStyle::LiteralKeep),
+      "folded" | "block-folded" => Ok(QuoteStyle::Folded),
+      "folded-clip" => Ok(QuoteStyle::FoldedClip),
+      "folded-keep" => Ok(QuoteStyle::FoldedKeep),
       _ => Err(format!("unknown quote style: '{}'", string)),
     }
   }
@@ -114,6 +118,20 @@ impl QuoteStyle {
       QuoteStyle::FoldedClip => ">",
       QuoteStyle::FoldedKeep => ">+",
       _ => "",
+    }
+  }
+
+  pub(crate) fn block_style_and_chomping(&self) -> Option<(crate::syntax::BlockScalarStyle, crate::syntax::Chomping)> {
+    use crate::syntax::{BlockScalarStyle, Chomping};
+
+    match self {
+      QuoteStyle::Literal => Some((BlockScalarStyle::Literal, Chomping::Strip)),
+      QuoteStyle::LiteralClip => Some((BlockScalarStyle::Literal, Chomping::Clip)),
+      QuoteStyle::LiteralKeep => Some((BlockScalarStyle::Literal, Chomping::Keep)),
+      QuoteStyle::Folded => Some((BlockScalarStyle::Folded, Chomping::Strip)),
+      QuoteStyle::FoldedClip => Some((BlockScalarStyle::Folded, Chomping::Clip)),
+      QuoteStyle::FoldedKeep => Some((BlockScalarStyle::Folded, Chomping::Keep)),
+      _ => None,
     }
   }
 }

@@ -56,21 +56,10 @@ pub fn extract_scalar(node: &SyntaxNode) -> Option<ScalarValue> {
     });
   }
 
-  let block_token = node
-    .descendants_with_tokens()
-    .filter_map(|element| element.into_token())
-    .find(|token| token.kind() == SyntaxKind::BLOCK_SCALAR_TEXT)?;
-
-  let dedented = dedent_block_scalar(block_token.text());
-
-  let folded = node
-    .descendants()
-    .find(|descendant| descendant.kind() == SyntaxKind::BLOCK_SCALAR)
-    .map(|scalar| scalar.text().to_string().trim_start().starts_with('>'))
-    .unwrap_or(false);
+  let block_scalar = node.descendants().find(|descendant| descendant.kind() == SyntaxKind::BLOCK_SCALAR)?;
 
   Some(ScalarValue {
-    text: if folded { fold_flow_scalar(&dedented) } else { dedented },
+    text: extract_block_scalar(&block_scalar),
     kind: SyntaxKind::BLOCK_SCALAR_TEXT,
     file_path: None,
     selector: None,
@@ -756,22 +745,439 @@ pub fn extract_scalar_text(node: &SyntaxNode) -> Option<String> {
   extract_scalar(node).map(|scalar| scalar.text)
 }
 
-pub fn dedent_block_scalar(text: &str) -> String {
-  let lines: Vec<&str> = text.lines().collect();
-  let min_indent = lines
-    .iter()
-    .filter(|line| !line.trim().is_empty())
-    .map(|line| line.len() - line.trim_start().len())
-    .min()
-    .unwrap_or(0);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockScalarStyle {
+  Literal,
+  Folded,
+}
 
-  let dedented: String = lines
-    .iter()
-    .map(|line| if line.len() >= min_indent { &line[min_indent..] } else { line.trim() })
-    .collect::<Vec<_>>()
-    .join("\n");
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chomping {
+  Clip,
+  Strip,
+  Keep,
+}
 
-  dedented.trim().to_string()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockScalarHeader {
+  pub style: BlockScalarStyle,
+  pub chomping: Chomping,
+  pub indent: Option<usize>,
+}
+
+impl BlockScalarHeader {
+  pub fn quote_style_name(self) -> &'static str {
+    match (self.style, self.chomping) {
+      (BlockScalarStyle::Literal, Chomping::Strip) => "literal",
+      (BlockScalarStyle::Literal, Chomping::Clip) => "literal-clip",
+      (BlockScalarStyle::Literal, Chomping::Keep) => "literal-keep",
+      (BlockScalarStyle::Folded, Chomping::Strip) => "folded",
+      (BlockScalarStyle::Folded, Chomping::Clip) => "folded-clip",
+      (BlockScalarStyle::Folded, Chomping::Keep) => "folded-keep",
+    }
+  }
+
+  pub fn to_quote_style(self) -> crate::QuoteStyle {
+    match (self.style, self.chomping) {
+      (BlockScalarStyle::Literal, Chomping::Strip) => crate::QuoteStyle::Literal,
+      (BlockScalarStyle::Literal, Chomping::Clip) => crate::QuoteStyle::LiteralClip,
+      (BlockScalarStyle::Literal, Chomping::Keep) => crate::QuoteStyle::LiteralKeep,
+      (BlockScalarStyle::Folded, Chomping::Strip) => crate::QuoteStyle::Folded,
+      (BlockScalarStyle::Folded, Chomping::Clip) => crate::QuoteStyle::FoldedClip,
+      (BlockScalarStyle::Folded, Chomping::Keep) => crate::QuoteStyle::FoldedKeep,
+    }
+  }
+}
+
+fn parse_block_scalar_header_parts(header: &str, allow_trailing_comment: bool) -> Option<(BlockScalarHeader, bool, usize)> {
+  let bytes = header.as_bytes();
+  let style = match *bytes.first()? {
+    b'|' => BlockScalarStyle::Literal,
+    b'>' => BlockScalarStyle::Folded,
+    _ => return None,
+  };
+
+  let mut position = 1;
+  let mut indent: Option<usize> = None;
+  let mut chomping: Option<Chomping> = None;
+  let mut chomping_before_indent = false;
+
+  while position < bytes.len() {
+    match bytes[position] {
+      b'1'..=b'9' if indent.is_none() => {
+        indent = Some((bytes[position] - b'0') as usize);
+        if chomping.is_some() {
+          chomping_before_indent = true;
+        }
+        position += 1;
+      }
+      b'-' if chomping.is_none() => {
+        chomping = Some(Chomping::Strip);
+        position += 1;
+      }
+      b'+' if chomping.is_none() => {
+        chomping = Some(Chomping::Keep);
+        position += 1;
+      }
+      _ => break,
+    }
+  }
+
+  let suffix = &header[position..];
+
+  if !suffix.is_empty() {
+    if !allow_trailing_comment || !suffix.starts_with([' ', '\t']) {
+      return None;
+    }
+
+    let after_space = suffix.trim_start_matches([' ', '\t']);
+    if !after_space.is_empty() && !after_space.starts_with('#') {
+      return None;
+    }
+  }
+
+  Some((
+    BlockScalarHeader {
+      style,
+      chomping: chomping.unwrap_or(Chomping::Clip),
+      indent,
+    },
+    chomping_before_indent,
+    position,
+  ))
+}
+
+pub fn parse_block_scalar_header(header_line: &str) -> Option<BlockScalarHeader> {
+  parse_block_scalar_header_parts(header_line, true).map(|(header, _, _)| header)
+}
+
+pub fn parse_block_scalar_header_indicators(indicators: &str) -> Option<BlockScalarHeader> {
+  parse_block_scalar_header_parts(indicators, false).map(|(header, _, _)| header)
+}
+
+pub fn block_scalar_header_text(block_scalar: &SyntaxNode) -> String {
+  let mut header = String::new();
+
+  for element in block_scalar.children_with_tokens() {
+    if element.kind() == SyntaxKind::BLOCK_SCALAR_TEXT {
+      break;
+    }
+
+    match element {
+      rowan::NodeOrToken::Node(node) => header.push_str(&node.text().to_string()),
+      rowan::NodeOrToken::Token(token) => header.push_str(token.text()),
+    }
+  }
+
+  header
+}
+
+pub fn parse_block_scalar_node_header(block_scalar: &SyntaxNode) -> Option<BlockScalarHeader> {
+  parse_block_scalar_header(&block_scalar_header_text(block_scalar))
+}
+
+pub fn rewrite_block_scalar_header(header_line: &str, style: BlockScalarStyle, chomping: Chomping) -> Option<String> {
+  let (parsed, chomping_before_indent, indicator_end) = parse_block_scalar_header_parts(header_line, true)?;
+
+  if parsed.style == style && parsed.chomping == chomping {
+    return Some(header_line.to_string());
+  }
+
+  let style_char = match style {
+    BlockScalarStyle::Literal => '|',
+    BlockScalarStyle::Folded => '>',
+  };
+
+  let chomping_str = match chomping {
+    Chomping::Clip => "",
+    Chomping::Strip => "-",
+    Chomping::Keep => "+",
+  };
+
+  let suffix = &header_line[indicator_end..];
+
+  let rewritten = match parsed.indent {
+    Some(indent) if chomping_before_indent => format!("{}{}{}{}", style_char, chomping_str, indent, suffix),
+    Some(indent) => format!("{}{}{}{}", style_char, indent, chomping_str, suffix),
+    None => format!("{}{}{}", style_char, chomping_str, suffix),
+  };
+
+  Some(rewritten)
+}
+
+pub fn ensure_block_scalar_indent_indicator(header_line: &str, indent: usize) -> String {
+  let Some((parsed, _, indicator_end)) = parse_block_scalar_header_parts(header_line, true) else {
+    return header_line.to_string();
+  };
+
+  if parsed.indent.is_some() {
+    return header_line.to_string();
+  }
+
+  let style_char = match parsed.style {
+    BlockScalarStyle::Literal => '|',
+    BlockScalarStyle::Folded => '>',
+  };
+
+  let chomping_str = match parsed.chomping {
+    Chomping::Clip => "",
+    Chomping::Strip => "-",
+    Chomping::Keep => "+",
+  };
+
+  let suffix = &header_line[indicator_end..];
+
+  format!("{}{}{}{}", style_char, indent, chomping_str, suffix)
+}
+
+fn column_of_node(node: &SyntaxNode) -> usize {
+  let mut column = 0;
+  let mut token = node.first_token().and_then(|token| token.prev_token());
+
+  while let Some(previous) = token {
+    let text = previous.text();
+
+    if let Some(newline_pos) = text.rfind(['\n', '\r']) {
+      column += text.len() - newline_pos - 1;
+      return column;
+    }
+
+    column += text.len();
+    token = previous.prev_token();
+  }
+
+  column
+}
+
+pub fn block_scalar_base_indent(block_scalar: &SyntaxNode) -> usize {
+  block_scalar
+    .ancestors()
+    .find(|ancestor| matches!(ancestor.kind(), SyntaxKind::BLOCK_MAP_ENTRY | SyntaxKind::BLOCK_SEQ_ENTRY))
+    .map(|entry| column_of_node(&entry))
+    .unwrap_or(0)
+}
+
+fn trailing_block_whitespace(block_scalar: &SyntaxNode) -> (String, bool) {
+  let mut trailing = String::new();
+  let mut next = block_scalar.last_token().and_then(|token| token.next_token());
+  let mut at_eof = true;
+
+  while let Some(token) = next {
+    if token.kind() == SyntaxKind::WHITESPACE {
+      trailing.push_str(token.text());
+      next = token.next_token();
+    } else {
+      at_eof = false;
+      break;
+    }
+  }
+
+  (trailing, at_eof)
+}
+
+pub fn block_scalar_trailing_range_end(block_scalar: &SyntaxNode) -> TextSize {
+  let (trailing_ws, at_eof) = trailing_block_whitespace(block_scalar);
+  let consumed_len = if at_eof {
+    trailing_ws.len()
+  } else {
+    trailing_ws.rfind(['\n', '\r']).map(|position| position + 1).unwrap_or(0)
+  };
+
+  block_scalar.text_range().end() + TextSize::from(consumed_len as u32)
+}
+
+fn strip_leading_line_break(text: &str) -> Option<&str> {
+  if let Some(rest) = text.strip_prefix("\r\n") {
+    Some(rest)
+  } else if let Some(rest) = text.strip_prefix('\n') {
+    Some(rest)
+  } else {
+    text.strip_prefix('\r')
+  }
+}
+
+fn split_lines_with_breaks(text: &str) -> Vec<(&str, bool)> {
+  let mut lines = Vec::new();
+  let bytes = text.as_bytes();
+  let mut start = 0;
+  let mut index = 0;
+
+  while index < bytes.len() {
+    match bytes[index] {
+      b'\r' => {
+        lines.push((&text[start..index], true));
+        index += if bytes.get(index + 1) == Some(&b'\n') { 2 } else { 1 };
+        start = index;
+      }
+      b'\n' => {
+        lines.push((&text[start..index], true));
+        index += 1;
+        start = index;
+      }
+      _ => index += 1,
+    }
+  }
+
+  if start < bytes.len() {
+    lines.push((&text[start..], false));
+  }
+
+  lines
+}
+
+fn is_more_indented(line: &str) -> bool {
+  line.starts_with([' ', '\t'])
+}
+
+fn fold_block_lines(lines: &[&str]) -> String {
+  let mut result = String::new();
+  let mut index = 0;
+
+  while index < lines.len() && lines[index].is_empty() {
+    result.push('\n');
+    index += 1;
+  }
+
+  if index >= lines.len() {
+    return result;
+  }
+
+  result.push_str(lines[index]);
+  let mut prev_more_indented = is_more_indented(lines[index]);
+  index += 1;
+
+  while index < lines.len() {
+    let mut empty_count = 0;
+
+    while index < lines.len() && lines[index].is_empty() {
+      empty_count += 1;
+      index += 1;
+    }
+
+    if index >= lines.len() {
+      break;
+    }
+
+    let current = lines[index];
+    let current_more_indented = is_more_indented(current);
+
+    if prev_more_indented || current_more_indented {
+      for _ in 0..=empty_count {
+        result.push('\n');
+      }
+    } else if empty_count == 0 {
+      result.push(' ');
+    } else {
+      for _ in 0..empty_count {
+        result.push('\n');
+      }
+    }
+
+    result.push_str(current);
+    prev_more_indented = current_more_indented;
+    index += 1;
+  }
+
+  result
+}
+
+pub fn extract_block_scalar(block_scalar: &SyntaxNode) -> String {
+  let header = parse_block_scalar_node_header(block_scalar).unwrap_or(BlockScalarHeader {
+    style: BlockScalarStyle::Literal,
+    chomping: Chomping::Clip,
+    indent: None,
+  });
+
+  let body_text = block_scalar
+    .children_with_tokens()
+    .filter_map(|element| element.into_token())
+    .find(|token| token.kind() == SyntaxKind::BLOCK_SCALAR_TEXT)
+    .map(|token| token.text().to_string())
+    .unwrap_or_default();
+
+  let (trailing_ws, at_eof) = trailing_block_whitespace(block_scalar);
+  let effective_trailing = if at_eof {
+    trailing_ws.as_str()
+  } else {
+    trailing_ws.rfind(['\n', '\r']).map(|position| &trailing_ws[..=position]).unwrap_or("")
+  };
+
+  let combined = format!("{}{}", body_text, effective_trailing);
+  let Some(after_header) = strip_leading_line_break(&combined) else {
+    return String::new();
+  };
+
+  let raw_lines = split_lines_with_breaks(after_header);
+
+  let content_indent = match header.indent {
+    Some(explicit) => Some(block_scalar_base_indent(block_scalar) + explicit),
+    None => raw_lines
+      .iter()
+      .find(|(line, _)| line.bytes().any(|byte| byte != b' '))
+      .map(|(line, _)| line.bytes().take_while(|&byte| byte == b' ').count()),
+  };
+
+  let dedented: Vec<(&str, bool)> = raw_lines
+    .into_iter()
+    .map(|(line, has_linebreak)| {
+      let stripped = match content_indent {
+        Some(indent) => {
+          let leading_spaces = line.bytes().take_while(|&byte| byte == b' ').count();
+
+          if leading_spaces >= indent {
+            &line[indent..]
+          } else if line.bytes().all(|byte| byte == b' ') {
+            ""
+          } else {
+            &line[leading_spaces..]
+          }
+        }
+        None => "",
+      };
+
+      (stripped, has_linebreak)
+    })
+    .collect();
+
+  let Some(last_content_index) = dedented.iter().rposition(|(line, _)| !line.is_empty()) else {
+    return match header.chomping {
+      Chomping::Strip | Chomping::Clip => String::new(),
+      Chomping::Keep => {
+        let breaks = dedented.iter().filter(|(_, has_linebreak)| *has_linebreak).count();
+        "\n".repeat(breaks)
+      }
+    };
+  };
+
+  let content_lines: Vec<&str> = dedented[..=last_content_index].iter().map(|(line, _)| *line).collect();
+  let last_has_linebreak = dedented[last_content_index].1;
+  let trailing_empty = &dedented[last_content_index + 1..];
+
+  let mut result = match header.style {
+    BlockScalarStyle::Literal => content_lines.join("\n"),
+    BlockScalarStyle::Folded => fold_block_lines(&content_lines),
+  };
+
+  match header.chomping {
+    Chomping::Strip => {}
+    Chomping::Clip => {
+      if last_has_linebreak {
+        result.push('\n');
+      }
+    }
+    Chomping::Keep => {
+      if last_has_linebreak {
+        result.push('\n');
+      }
+
+      let trailing_breaks = trailing_empty.iter().filter(|(_, has_linebreak)| *has_linebreak).count();
+      for _ in 0..trailing_breaks {
+        result.push('\n');
+      }
+    }
+  }
+
+  result
 }
 
 fn push_hex_escape(result: &mut String, characters: &mut Scan<'_>, digits: usize) {

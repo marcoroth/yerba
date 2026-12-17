@@ -17,10 +17,10 @@ require_relative "yerba/yerbafile"
 
 begin
   major, minor, = RUBY_VERSION.split(".")
-  require "yerba/#{major}.#{minor}/yerba"
+  require_relative "yerba/#{major}.#{minor}/yerba"
 rescue LoadError
   begin
-    require "yerba/yerba"
+    require_relative "yerba/yerba"
   rescue LoadError
     # C extension not available, fall back to CLI mode
   end

@@ -5,7 +5,6 @@ require "rake/testtask"
 
 begin
   require "rake/extensiontask"
-  require "rb_sys"
 
   PLATFORMS = [
     "aarch64-linux-gnu",
@@ -17,14 +16,25 @@ begin
     "x86_64-linux-musl"
   ].freeze
 
-  RB_SYS_PLATFORM_MAP = {
-    "aarch64-linux-gnu" => "aarch64-linux",
-    "aarch64-linux-musl" => "aarch64-linux-musl",
-    "arm-linux-gnu" => "arm-linux",
-    "arm64-darwin" => "arm64-darwin",
-    "x86_64-darwin" => "x86_64-darwin",
-    "x86_64-linux-gnu" => "x86_64-linux",
-    "x86_64-linux-musl" => "x86_64-linux-musl",
+  RCD_NATIVE_RUBY = "4.1.0-preview2"
+
+  RUST_TARGETS = {
+    "aarch64-linux-gnu" => "aarch64-unknown-linux-gnu",
+    "aarch64-linux-musl" => "aarch64-unknown-linux-musl",
+    "arm-linux-gnu" => "armv7-unknown-linux-gnueabihf",
+    "arm64-darwin" => "aarch64-apple-darwin",
+    "x86_64-darwin" => "x86_64-apple-darwin",
+    "x86_64-linux-gnu" => "x86_64-unknown-linux-gnu",
+    "x86_64-linux-musl" => "x86_64-unknown-linux-musl",
+  }.freeze
+
+  RUST_TOOLCHAIN_PREFIXES = {
+    "aarch64-unknown-linux-gnu" => "aarch64-linux-gnu",
+    "aarch64-unknown-linux-musl" => "aarch64-linux-musl",
+    "armv7-unknown-linux-gnueabihf" => "arm-linux-gnueabihf",
+    "aarch64-apple-darwin" => "aarch64-apple-darwin",
+    "x86_64-apple-darwin" => "x86_64-apple-darwin",
+    "x86_64-unknown-linux-musl" => "x86_64-linux-musl",
   }.freeze
 
   exttask = Rake::ExtensionTask.new do |ext|
@@ -66,35 +76,34 @@ begin
 
       desc "Build the native gem for #{platform}"
       task platform => "prepare" do
-        rb_sys_platform = RB_SYS_PLATFORM_MAP.fetch(platform)
+        rust_target = RUST_TARGETS.fetch(platform)
+        rust_env = ["RCD_PLATFORM=#{platform}"]
 
-        rust_target = {
-          "aarch64-linux-gnu" => "aarch64-unknown-linux-gnu",
-          "aarch64-linux-musl" => "aarch64-unknown-linux-musl",
-          "arm-linux-gnu" => "armv7-unknown-linux-gnueabihf",
-          "arm-linux-musl" => "armv7-unknown-linux-musleabihf",
-          "arm64-darwin" => "aarch64-apple-darwin",
-          "x86_64-darwin" => "x86_64-apple-darwin",
-          "x86_64-linux-gnu" => "x86_64-unknown-linux-gnu",
-          "x86_64-linux-musl" => "x86_64-unknown-linux-musl",
-        }.fetch(platform)
+        if (prefix = RUST_TOOLCHAIN_PREFIXES[rust_target])
+          target_env = rust_target.upcase.tr("-", "_")
+          compiler = rust_target.include?("darwin") ? "#{prefix}-clang" : "#{prefix}-gcc"
 
-        linker_env = case rust_target
-                     when /aarch64.*linux.*gnu/ then "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc"
-                     when /aarch64.*linux.*musl/ then "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-musl-gcc"
-                     when /armv7.*gnueabihf/ then "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc"
-                     else ""
-                     end
+          rust_env << "CARGO_TARGET_#{target_env}_LINKER=#{compiler}"
+          rust_env << "CC_#{rust_target.tr("-", "_")}=#{compiler}"
+          rust_env << "AR_#{rust_target.tr("-", "_")}=#{prefix}-ar"
+        end
+
+        # The rake-compiler-dock images do not ship a Rust toolchain, so install one
+        # into the container before building.
+        install_rust = "command -v cargo >/dev/null || " \
+                       "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | " \
+                       "sh -s -- -y --profile minimal --default-toolchain stable; " \
+                       '[ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"; ' \
+                       "rustup target add #{rust_target}"
 
         RakeCompilerDock.sh(
-          "rustup target add #{rust_target} 2>/dev/null; " \
-          "export #{linker_env}; " \
+          "#{install_rust} && " \
+          "export #{rust_env.join(" ")} && " \
           "cargo build --release --target #{rust_target} && " \
           "mkdir -p exe/#{platform} && cp target/#{rust_target}/release/yerba exe/#{platform}/yerba && " \
-          "export RCD_PLATFORM=#{platform} && " \
-          "bundle --local && rake native:#{platform} gem RUBY_CC_VERSION='#{ENV.fetch("RUBY_CC_VERSION", nil)}'",
+          "rake native:#{platform} gem RUBY_CC_VERSION='#{ENV.fetch("RUBY_CC_VERSION", nil)}'",
           platform: platform,
-          image: "rbsys/#{rb_sys_platform}:#{RbSys::VERSION}"
+          ruby: RCD_NATIVE_RUBY
         )
       end
     end

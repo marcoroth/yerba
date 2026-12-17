@@ -40,9 +40,7 @@ GEM
     rake (13.4.2)
     rake-compiler (1.3.1)
       rake
-    rake-compiler-dock (1.12.0)
-    rb_sys (0.9.128)
-      rake-compiler-dock (= 1.12.0)
+    rake-compiler-dock (1.13.0.rc2)
     rdoc (7.2.0)
       erb
       psych (>= 4.0.0)
@@ -81,13 +79,13 @@ DEPENDENCIES
   parallel (~> 1.28)
   rake (~> 13.4)
   rake-compiler (~> 1.3)
-  rake-compiler-dock (~> 1.12)
-  rb_sys (~> 0.9.128)
+  rake-compiler-dock (~> 1.13.0.rc2)
   rubocop (~> 1.88)
   yerba!
 
 CHECKSUMS
   ast (2.4.3) sha256=954615157c1d6a382bc27d690d973195e79db7f55e9765ac7c481c60bdb4d383
+  bundler (4.1.2) sha256=00d5414102213caaae7b4ab058d4b921a27351ac3b87acdb261817f6dccbb667
   date (3.5.1) sha256=750d06384d7b9c15d562c76291407d89e368dda4d4fff957eb94962d325a0dc0
   drb (2.2.3) sha256=0b00d6fdb50995fe4a45dea13663493c841112e4068656854646f418fda13373
   erb (6.0.4) sha256=38e3803694be357fe2bfe312487c74beaf9fb4e5beb3e22498952fe1645b95d9
@@ -108,8 +106,7 @@ CHECKSUMS
   rainbow (3.1.1) sha256=039491aa3a89f42efa1d6dec2fc4e62ede96eb6acd95e52f1ad581182b79bc6a
   rake (13.4.2) sha256=cb825b2bd5f1f8e91ca37bddb4b9aaf345551b4731da62949be002fa89283701
   rake-compiler (1.3.1) sha256=6b351612b6e2d73ddd5563ee799bb58685176e05363db6758504bd11573d670a
-  rake-compiler-dock (1.12.0) sha256=f13205c2738f3d2053afcd03491a9e4541b22a59a0bfc53fc8bc883bd8188023
-  rb_sys (0.9.128) sha256=9ab81f4d6d4e1895de18762232362d1264475aa7035756b50441e442130538fd
+  rake-compiler-dock (1.13.0.rc2) sha256=40029b5da0478965ed5132c1b27fc5f91b2ee213e6be2bfc19d45aa9f37af006
   rdoc (7.2.0) sha256=8650f76cd4009c3b54955eb5d7e3a075c60a57276766ebf36f9085e8c9f23192
   regexp_parser (2.12.0) sha256=35a916a1d63190ab5c9009457136ae5f3c0c7512d60291d0d1378ba18ce08ebb
   reline (0.6.3) sha256=1198b04973565b36ec0f11542ab3f5cfeeec34823f4e54cebde90968092b1835
@@ -123,4 +120,4 @@ CHECKSUMS
   yerba (0.10.2)
 
 BUNDLED WITH
-  4.0.4
+  4.1.2

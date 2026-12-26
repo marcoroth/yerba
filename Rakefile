@@ -16,7 +16,7 @@ begin
     "x86_64-linux-musl"
   ].freeze
 
-  RCD_NATIVE_RUBY = "4.1.0-preview2"
+  RCD_NATIVE_RUBY = "4.1.0"
 
   RUST_TARGETS = {
     "aarch64-linux-gnu" => "aarch64-unknown-linux-gnu",
@@ -34,7 +34,7 @@ begin
     "armv7-unknown-linux-gnueabihf" => "arm-linux-gnueabihf",
     "aarch64-apple-darwin" => "aarch64-apple-darwin",
     "x86_64-apple-darwin" => "x86_64-apple-darwin",
-    "x86_64-unknown-linux-musl" => "x86_64-linux-musl",
+    "x86_64-unknown-linux-musl" => "x86_64-unknown-linux-musl",
   }.freeze
 
   exttask = Rake::ExtensionTask.new do |ext|

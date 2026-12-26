@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ruby: ["3.2", "3.3", "3.4", "4.0", "4.1"]
+        ruby: ["3.3", "3.4", "4.0", "4.1"]
 
     runs-on: ubuntu-latest
     timeout-minutes: 10

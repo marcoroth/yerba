@@ -64,6 +64,8 @@ module Yerba
           document.insert_object(@selector, item)
         when Scalar
           document.insert(@selector, item.to_yaml, plain: true)
+        when Integer, Float
+          document.insert(@selector, Formatting.to_scalar_value(item), plain: true)
         else
           document.insert(@selector, item.to_s, style: detect_quote_style)
         end
@@ -307,6 +309,7 @@ module Yerba
         case item
         when Scalar then "- #{item.to_yaml}"
         when Map then "- #{item.to_yaml.gsub("\n", "\n  ")}"
+        when Float then "- #{Formatting.float(item)}"
         else "- #{item}"
         end
       end.join("\n")

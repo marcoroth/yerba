@@ -245,6 +245,7 @@ module Yerba
       case value
       when Scalar then value.to_yaml
       when nil then "null"
+      when Float then Formatting.float(value)
       else value.to_s
       end
     end

@@ -6,6 +6,13 @@ module Yerba
       Yerba.quote_scalar(value.to_s, style)
     end
 
+    def self.float(value)
+      return ".nan" if value.nan?
+      return value.negative? ? "-.inf" : ".inf" if value.infinite?
+
+      value.to_s
+    end
+
     def self.to_yaml_value(value)
       case value
       when Array
@@ -23,6 +30,7 @@ module Yerba
       when true then "true"
       when false then "false"
       when nil then "null"
+      when Float then float(value)
       when String then Yerba.quote_scalar(value, "flow")
       else value.to_s
       end
@@ -68,6 +76,7 @@ module Yerba
       when true then "true"
       when false then "false"
       when nil then "null"
+      when Float then float(value)
       when String then Yerba.quote_scalar(value)
       else value.to_s
       end

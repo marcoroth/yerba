@@ -696,6 +696,22 @@ struct TypedValue {
   YerbaValueType type;
 };
 
+/* Float#to_s gives the shortest text that reads back as the same float, always with a decimal point. */
+static void write_float(VALUE value, char *buffer, size_t size) {
+  double number = NUM2DBL(value);
+
+  if (isnan(number)) {
+    snprintf(buffer, size, ".nan");
+  } else if (isinf(number)) {
+    snprintf(buffer, size, number < 0 ? "-.inf" : ".inf");
+  } else {
+    VALUE string = rb_obj_as_string(value);
+
+    snprintf(buffer, size, "%s", StringValueCStr(string));
+    RB_GC_GUARD(string);
+  }
+}
+
 static struct TypedValue ruby_to_typed_value(VALUE value, char *number_buffer) {
   struct TypedValue result;
 
@@ -713,7 +729,7 @@ static struct TypedValue ruby_to_typed_value(VALUE value, char *number_buffer) {
     result.text = number_buffer;
     result.type = YERBA_VALUE_TYPE_INTEGER;
   } else if (RB_FLOAT_TYPE_P(value)) {
-    snprintf(number_buffer, 64, "%g", NUM2DBL(value));
+    write_float(value, number_buffer, 64);
     result.text = number_buffer;
     result.type = YERBA_VALUE_TYPE_FLOAT;
   } else {

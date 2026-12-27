@@ -329,108 +329,104 @@ fn test_enforce_quotes_block_to_double_honors_indent_chomping_and_folding() {
 #[test]
 fn test_set_preserves_block_scalar_headers_and_modifiers() {
   let cases = [
-    ("msg: |\n  old\n", "line 1\nline 2", "msg: |\n  line 1\n  line 2\n", "line 1\nline 2\n"),
-    ("msg: |\n  old\n", "line 1\nline 2\n", "msg: |\n  line 1\n  line 2\n", "line 1\nline 2\n"),
-    ("msg: |-\n  old\n", "line 1\nline 2", "msg: |-\n  line 1\n  line 2\n", "line 1\nline 2"),
-    (
-      "msg: |+\n  old\n",
-      "line 1\nline 2\n\n",
-      "msg: |+\n  line 1\n  line 2\n\n",
-      "line 1\nline 2\n\n",
-    ),
-    (
-      "msg: |2\n    old\n  less\n",
-      "  indented\nless\n",
-      "msg: |2\n    indented\n  less\n",
-      "  indented\nless\n",
-    ),
-    (
-      "msg: |2-\n    old\n  less\n",
-      "  indented\nless",
-      "msg: |2-\n    indented\n  less\n",
-      "  indented\nless",
-    ),
-    (
-      "msg: |-2\n    old\n  less\n",
-      "  indented\nless",
-      "msg: |-2\n    indented\n  less\n",
-      "  indented\nless",
-    ),
-    (
-      "msg: |2+\n    old\n  less\n",
-      "  indented\nless\n\n",
-      "msg: |2+\n    indented\n  less\n\n",
-      "  indented\nless\n\n",
-    ),
-    (
-      "msg: |+2\n    old\n  less\n",
-      "  indented\nless\n\n",
-      "msg: |+2\n    indented\n  less\n\n",
-      "  indented\nless\n\n",
-    ),
-    (
-      "msg: |4-\n      old\n    less\n",
-      "  indented\nless",
-      "msg: |4-\n      indented\n    less\n",
-      "  indented\nless",
-    ),
-    (
-      "msg: |1-\n   old\n less\n",
-      "  indented\nless",
-      "msg: |1-\n   indented\n less\n",
-      "  indented\nless",
-    ),
+    ("msg: |\n  old\n", "line 1\nline 2\n", "msg: |\n  line 1\n  line 2\n"),
+    ("msg: |-\n  old\n", "line 1\nline 2", "msg: |-\n  line 1\n  line 2\n"),
+    ("msg: |+\n  old\n", "line 1\nline 2\n\n", "msg: |+\n  line 1\n  line 2\n\n"),
+    ("msg: |2\n    old\n  less\n", "  indented\nless\n", "msg: |2\n    indented\n  less\n"),
+    ("msg: |2-\n    old\n  less\n", "  indented\nless", "msg: |2-\n    indented\n  less\n"),
+    ("msg: |-2\n    old\n  less\n", "  indented\nless", "msg: |-2\n    indented\n  less\n"),
+    ("msg: |2+\n    old\n  less\n", "  indented\nless\n\n", "msg: |2+\n    indented\n  less\n\n"),
+    ("msg: |+2\n    old\n  less\n", "  indented\nless\n\n", "msg: |+2\n    indented\n  less\n\n"),
+    ("msg: |4-\n      old\n    less\n", "  indented\nless", "msg: |4-\n      indented\n    less\n"),
+    ("msg: |1-\n   old\n less\n", "  indented\nless", "msg: |1-\n   indented\n less\n"),
     (
       "msg: |2- # note\n    old\n  less\n",
       "  indented\nless",
       "msg: |2- # note\n    indented\n  less\n",
-      "  indented\nless",
     ),
-    ("msg: >\n  old\n", "line 1\nline 2\n", "msg: >\n  line 1\n  line 2\n", "line 1 line 2\n"),
-    ("msg: >-\n  old\n", "line 1\nline 2", "msg: >-\n  line 1\n  line 2\n", "line 1 line 2"),
-    ("msg: >+\n  old\n", "line 1\nline 2\n\n", "msg: >+\n  line 1\n  line 2\n\n", "line 1 line 2\n\n"),
     (
       "msg: >2\n    old\n  less\n",
-      "  indented\nless\nmore\n",
-      "msg: >2\n    indented\n  less\n  more\n",
-      "  indented\nless more\n",
+      "  indented\nless\n\n  more\n",
+      "msg: >2\n    indented\n  less\n\n    more\n",
     ),
     (
       "msg: >2-\n    old\n  less\n",
-      "  indented\nless\nmore",
-      "msg: >2-\n    indented\n  less\n  more\n",
-      "  indented\nless more",
+      "  indented\nless\n\n  more",
+      "msg: >2-\n    indented\n  less\n\n    more\n",
     ),
     (
       "msg: >-2\n    old\n  less\n",
-      "  indented\nless\nmore",
-      "msg: >-2\n    indented\n  less\n  more\n",
-      "  indented\nless more",
+      "  indented\nless\n\n  more",
+      "msg: >-2\n    indented\n  less\n\n    more\n",
     ),
-    (
-      "msg: >2+\n    old\n  less\n",
-      "  indented\nless\n\n",
-      "msg: >2+\n    indented\n  less\n\n",
-      "  indented\nless\n\n",
-    ),
-    (
-      "msg: >+2\n    old\n  less\n",
-      "  indented\nless\n\n",
-      "msg: >+2\n    indented\n  less\n\n",
-      "  indented\nless\n\n",
-    ),
+    ("msg: >2+\n    old\n  less\n", "  indented\nless\n\n", "msg: >2+\n    indented\n  less\n\n"),
+    ("msg: >+2\n    old\n  less\n", "  indented\nless\n\n", "msg: >+2\n    indented\n  less\n\n"),
   ];
 
-  for (input, new_value, expected_yaml, expected_readback) in cases {
+  for (input, new_value, expected_yaml) in cases {
     let mut document = parse(input);
     document.set("msg", new_value).unwrap();
 
     assert_eq!(document.to_string(), expected_yaml, "output mismatch for input:\n{input}");
-    assert_eq!(
-      document.get("msg"),
-      Some(expected_readback.to_string()),
-      "readback mismatch for input:\n{input}"
-    );
+    assert_eq!(document.get("msg"), Some(new_value.to_string()), "readback mismatch for input:\n{input}");
+  }
+}
+
+#[test]
+fn test_set_switches_header_when_it_cannot_represent_the_value() {
+  let cases = [
+    ("msg: |\n  old\n", "a\nb", "msg: |-\n  a\n  b\n"),
+    ("msg: |+\n  old\n\n\nnext: 1\n", "a\nb", "msg: |-\n  a\n  b\n\n\nnext: 1\n"),
+    ("msg: |-\n  old\nnext: 1\n", "a\nb\n", "msg: |\n  a\n  b\nnext: 1\n"),
+    ("msg: |\n  old\nnext: 1\n", "a\nb\n\n", "msg: |+\n  a\n  b\n\nnext: 1\n"),
+    ("msg: >-\n  old\n", "a\nb", "msg: |-\n  a\n  b\n"),
+    ("msg: >\n  old\n", "a\nb\n", "msg: |\n  a\n  b\n"),
+    ("msg: >+\n  old\n", "a\nb\n\n", "msg: |+\n  a\n  b\n\n"),
+    ("msg: >2- # note\n  old\n", "a\nb\n", "msg: |2 # note\n  a\n  b\n"),
+  ];
+
+  for (input, new_value, expected_yaml) in cases {
+    let mut document = parse(input);
+    document.set("msg", new_value).unwrap();
+
+    assert_eq!(document.to_string(), expected_yaml, "output mismatch for input:\n{input}");
+    assert_matches_yaml_serde(&document.to_string(), "msg", new_value);
+  }
+}
+
+#[test]
+fn test_set_reads_back_the_same_value_for_every_header() {
+  let values = [
+    "a\nb",
+    "a\nb\n",
+    "a\nb\n\n",
+    "a\n\nb",
+    "\na\nb",
+    "  x\ny",
+    "a\n  b\nc\n",
+    "\tx\ny",
+    "a \nb",
+    "# h\nb",
+    "one",
+    "one\n",
+    "\n",
+    "",
+  ];
+
+  for style in ["|", ">"] {
+    for modifiers in ["", "-", "+", "2", "2-", "2+"] {
+      for trailing in ["", "\n\n"] {
+        for value in values {
+          let mut document = parse(&format!("a:\n  msg: {style}{modifiers}\n    old\n{trailing}  # comment\n  next: 1\n"));
+          document.set("a.msg", value).unwrap();
+
+          let output = document.to_string();
+
+          assert_matches_yaml_serde(&output, "a.msg", value);
+          assert!(output.contains("  # comment\n  next: 1\n"), "lost the sibling in:\n{output}");
+        }
+      }
+    }
   }
 }
 
@@ -473,7 +469,7 @@ fn test_set_preserves_nested_and_sequence_explicit_indent() {
 }
 
 #[test]
-fn test_set_all_preserves_each_items_block_scalar_header() {
+fn test_set_all_adapts_each_items_block_scalar_header() {
   let mut doc = parse(indoc! {"
     - msg: |
         old 1
@@ -496,22 +492,22 @@ fn test_set_all_preserves_each_items_block_scalar_header() {
       - msg: |
           first
           second
-      - msg: |2-
+      - msg: |2
           first
           second
-      - msg: >+
+      - msg: |+
           first
           second
-      - msg: >-
+      - msg: |
           first
           second
     "}
   );
 
   assert_eq!(doc.get_quote_style("[0].msg"), Some("literal-clip"));
-  assert_eq!(doc.get_quote_style("[1].msg"), Some("literal"));
-  assert_eq!(doc.get_quote_style("[2].msg"), Some("folded-keep"));
-  assert_eq!(doc.get_quote_style("[3].msg"), Some("folded"));
+  assert_eq!(doc.get_quote_style("[1].msg"), Some("literal-clip"));
+  assert_eq!(doc.get_quote_style("[2].msg"), Some("literal-keep"));
+  assert_eq!(doc.get_quote_style("[3].msg"), Some("literal-clip"));
 }
 
 #[test]

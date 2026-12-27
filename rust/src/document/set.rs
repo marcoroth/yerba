@@ -268,76 +268,68 @@ impl Document {
       return (range, format_scalar_value(value, SyntaxKind::DOUBLE_QUOTED_SCALAR));
     }
 
-    let raw_header_line = block_scalar_header_text(block_scalar);
-    let parsed_header = parse_block_scalar_header(&raw_header_line);
-    let chomping = parsed_header.map(|header| header.chomping).unwrap_or(Chomping::Strip);
-    let relative_indent = parsed_header.and_then(|header| header.indent).unwrap_or(2);
-    let needs_explicit_indent =
-      parsed_header.is_some_and(|header| header.indent.is_none()) && value.split('\n').find(|line| !line.is_empty()).is_some_and(|line| line.starts_with(' '));
-    let header_line = if needs_explicit_indent {
-      ensure_block_scalar_indent_indicator(&raw_header_line, relative_indent)
-    } else {
-      raw_header_line
-    };
-    let content_indent = block_scalar_base_indent(block_scalar) + relative_indent;
-    let indent = " ".repeat(content_indent);
+    let body = value.trim_end_matches('\n');
+    let trailing_newlines = value.len() - body.len();
 
-    let format_lines = |body: &str| {
-      body
-        .split('\n')
-        .map(|line| if line.is_empty() { String::new() } else { format!("{}{}", indent, line) })
-        .collect::<Vec<_>>()
-        .join("\n")
-    };
+    if body.is_empty() {
+      return (range, format_scalar_value(value, SyntaxKind::DOUBLE_QUOTED_SCALAR));
+    }
+
+    let current_header = block_scalar_header_text(block_scalar);
+    let parsed_header = parse_block_scalar_header(&current_header);
+    let (style, chomping) = Self::block_scalar_style_for(parsed_header, body, trailing_newlines);
+
+    let relative_indent = parsed_header.and_then(|header| header.indent).unwrap_or(2);
+    let starts_with_whitespace = body.split('\n').find(|line| !line.is_empty()).is_some_and(|line| line.starts_with([' ', '\t']));
+
+    let mut header = rewrite_block_scalar_header(&current_header, style, chomping)
+      .unwrap_or_else(|| BlockScalarHeader { style, chomping, indent: None }.to_quote_style().block_header().to_string());
+
+    if starts_with_whitespace {
+      header = ensure_block_scalar_indent_indicator(&header, relative_indent);
+    }
+
+    let indent = " ".repeat(block_scalar_base_indent(block_scalar) + relative_indent);
+    let lines: Vec<String> = body
+      .split('\n')
+      .map(|line| if line.is_empty() { String::new() } else { format!("{}{}", indent, line) })
+      .collect();
+
+    let replacement = format!("{}\n{}", header, lines.join("\n"));
 
     match chomping {
-      Chomping::Strip => {
-        let body = value.trim_end_matches('\n');
-
-        if body.is_empty() {
-          return (range, format_scalar_value(value, SyntaxKind::DOUBLE_QUOTED_SCALAR));
-        }
-
-        (range, format!("{}\n{}", header_line, format_lines(body)))
-      }
+      Chomping::Strip => (range, replacement),
 
       Chomping::Clip => {
-        let body = value.trim_end_matches('\n');
+        let followed_by_linebreak = source[usize::from(range.end())..].starts_with(['\n', '\r']);
 
-        if body.is_empty() {
-          return (range, format_scalar_value(value, SyntaxKind::DOUBLE_QUOTED_SCALAR));
-        }
-
-        let end_offset: usize = range.end().into();
-        let followed_by_linebreak = source[end_offset..].starts_with('\n') || source[end_offset..].starts_with('\r');
-
-        let replacement = if !followed_by_linebreak && value.ends_with('\n') {
-          format!("{}\n{}\n", header_line, format_lines(body))
-        } else {
-          format!("{}\n{}", header_line, format_lines(body))
-        };
-
-        (range, replacement)
+        (range, if followed_by_linebreak { replacement } else { format!("{}\n", replacement) })
       }
 
       Chomping::Keep => {
-        let core = value.trim_end_matches('\n');
-        let trailing_newlines = value.len() - core.len();
+        let full_range = TextRange::new(range.start(), block_scalar_trailing_range_end(block_scalar));
 
-        if trailing_newlines > 0 {
-          let trailing_end = block_scalar_trailing_range_end(block_scalar);
-          let full_range = TextRange::new(range.start(), trailing_end);
-          let replacement = if core.is_empty() {
-            format!("{}\n{}", header_line, "\n".repeat(trailing_newlines))
-          } else {
-            format!("{}\n{}{}", header_line, format_lines(core), "\n".repeat(trailing_newlines))
-          };
-
-          (full_range, replacement)
-        } else {
-          (range, format!("{}\n{}", header_line, format_lines(value)))
-        }
+        (full_range, format!("{}{}", replacement, "\n".repeat(trailing_newlines)))
       }
     }
+  }
+
+  /// Keeps the current style and chomping when they can represent the value, and picks ones that can otherwise.
+  fn block_scalar_style_for(current: Option<BlockScalarHeader>, body: &str, trailing_newlines: usize) -> (BlockScalarStyle, Chomping) {
+    let folds_unchanged = fold_block_lines(&body.split('\n').collect::<Vec<_>>()) == body;
+
+    let style = match current {
+      Some(header) if header.style == BlockScalarStyle::Folded && folds_unchanged => BlockScalarStyle::Folded,
+      _ => BlockScalarStyle::Literal,
+    };
+
+    let chomping = match (current.map(|header| header.chomping), trailing_newlines) {
+      (_, 0) => Chomping::Strip,
+      (Some(Chomping::Keep), _) => Chomping::Keep,
+      (_, 1) => Chomping::Clip,
+      _ => Chomping::Keep,
+    };
+
+    (style, chomping)
   }
 }

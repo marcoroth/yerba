@@ -1029,7 +1029,7 @@ fn is_more_indented(line: &str) -> bool {
   line.starts_with([' ', '\t'])
 }
 
-fn fold_block_lines(lines: &[&str]) -> String {
+pub fn fold_block_lines(lines: &[&str]) -> String {
   let mut result = String::new();
   let mut index = 0;
 

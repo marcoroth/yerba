@@ -88,8 +88,7 @@ begin
           rust_env << "AR_#{rust_target.tr("-", "_")}=#{prefix}-ar"
         end
 
-        # The rake-compiler-dock images do not ship a Rust toolchain, so install one
-        # into the container before building.
+        # The rake-compiler-dock images do not include Rust.
         install_rust = "command -v cargo >/dev/null || " \
                        "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | " \
                        "sh -s -- -y --profile minimal --default-toolchain stable; " \

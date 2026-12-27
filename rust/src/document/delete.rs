@@ -42,7 +42,7 @@ impl Document {
   }
 
   fn insert_moved_value(&mut self, selector: &str, value: &str, block_scalar: Option<&SyntaxNode>) -> Result<(), YerbaError> {
-    // `insert_into` takes these as YAML source, but here the value is text.
+    // `insert_into` would parse these as YAML.
     let is_text = block_scalar.is_some() || value.is_empty() || value.contains('\n') || value.starts_with("- ");
 
     if !is_text {
@@ -54,7 +54,6 @@ impl Document {
     let Some(block_scalar) = block_scalar else { return Ok(()) };
     let Some(entry) = self.find_entry(selector) else { return Ok(()) };
 
-    // A sequence as the destination takes the value as a new item, which stays quoted.
     if find_block_sequence(&entry).is_some() {
       return Ok(());
     }
@@ -69,7 +68,6 @@ impl Document {
       text.push('\n');
     }
 
-    // The quoted value is already correct, so the block style is only used where it reads back the same.
     let quoted = self.source_text();
 
     if self.replace_token(&token, &text).is_err() || self.get(selector).as_deref() != Some(value) {
@@ -260,7 +258,6 @@ impl Document {
   }
 }
 
-/// The block scalar that is the node's whole value, as opposed to one nested in a collection.
 fn own_block_scalar(node: &SyntaxNode) -> Option<SyntaxNode> {
   let first = node.descendants().find(|descendant| {
     matches!(

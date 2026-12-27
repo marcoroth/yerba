@@ -473,7 +473,7 @@ fn entry_sort_values(entry: &yaml_parser::ast::BlockSeqEntry, sort_fields: &[Sor
         let nodes = navigate_from_node(entry.syntax(), &field.selector);
         let text = nodes.first().and_then(extract_scalar_text).unwrap_or_default();
 
-        // Moving an entry can change how many blank lines follow it, which must not change where it sorts.
+        // Moving an entry can change its trailing blank lines, so they can't affect the order.
         text.trim_end_matches('\n').to_string()
       }
     })

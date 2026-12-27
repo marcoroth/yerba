@@ -98,7 +98,6 @@ fn scalar_edit(source: &str, node: &SyntaxNode, value: &str, plain: bool) -> Opt
   Some((scalar_token.text_range(), replacement))
 }
 
-/// The line breaks below a block scalar, without the whitespace-only lines that belong to its old value because they are deeper than the content.
 fn blank_lines_below(whitespace: &str, content_indent: usize) -> String {
   let mut lines: Vec<&str> = whitespace.split('\n').collect();
   let last_of_value = lines.iter().rposition(|line| line.trim_end_matches('\r').len() > content_indent);
@@ -298,7 +297,7 @@ impl Document {
 
     let starts_with_whitespace = body.split('\n').find(|line| !line.is_empty()).is_some_and(|line| line.starts_with([' ', '\t']));
 
-    // Keeping the content as deep as it was keeps a comment below it outside of the new value.
+    // A shallower body could absorb a comment below it.
     let relative_indent = match block_scalar_relative_indent(block_scalar).unwrap_or(2) {
       indent if starts_with_whitespace => indent.min(9),
       indent => indent,
@@ -331,7 +330,6 @@ impl Document {
     }
   }
 
-  /// Keeps the current style and chomping when they can represent the value, and picks ones that can otherwise.
   fn block_scalar_style_for(current: Option<BlockScalarHeader>, body: &str, trailing_newlines: usize) -> (BlockScalarStyle, Chomping) {
     let folds_unchanged = fold_block_lines(&body.split('\n').collect::<Vec<_>>()) == body;
 

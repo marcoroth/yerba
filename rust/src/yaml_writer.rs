@@ -147,7 +147,7 @@ pub fn yaml_value_to_block_text(value: &yaml_serde::Value, indent: usize) -> Str
   }
 }
 
-/// Only quotes keys that can't be written plain. Keys like `1` or `yes` may be plain in the source, and quoting those would change their type.
+/// Keys like `1` or `yes` stay plain, since quoting them could change their type.
 fn format_key(key: &str, is_plain_safe: fn(&str) -> bool) -> String {
   if is_plain_safe(key) {
     key.to_string()

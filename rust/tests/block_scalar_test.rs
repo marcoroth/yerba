@@ -47,8 +47,6 @@ fn lookup_yaml_serde<'a>(mut value: &'a yaml_serde::Value, selector: &str) -> Op
   value.as_str()
 }
 
-// --- Literal chomping (|- / | / |+) ---
-
 #[test]
 fn test_literal_keep_preserves_trailing_newlines_before_next_key() {
   assert_matches_yaml_serde("msg: |+\n  hello\n\n\nnext: 1\n", "msg", "hello\n\n\n");
@@ -126,8 +124,6 @@ fn test_literal_crlf_line_endings() {
   assert_matches_yaml_serde("msg: |-\r\n  hello\r\n\r\nnext: 1\r\n", "msg", "hello");
 }
 
-// --- Folded chomping (>- / > / >+) and YAML 1.2 §8.1.3 folding ---
-
 #[test]
 fn test_folded_chomping_modes() {
   assert_matches_yaml_serde("msg: >-\n  hello\n  world\n\n\nnext: 1\n", "msg", "hello world");
@@ -182,8 +178,6 @@ fn test_folded_more_indented_and_empty_lines() {
   );
 }
 
-// --- Explicit indentation indicators (|2, |2-, |-2, |2+, |+2, >2, >2-, >-2, >2+, >+2) ---
-
 #[test]
 fn test_literal_explicit_indent_all_chomping_and_orders() {
   assert_matches_yaml_serde("msg: |2\n    indented\n  less\n", "msg", "  indented\nless\n");
@@ -220,8 +214,6 @@ fn test_explicit_indent_in_nested_structures() {
   assert_matches_yaml_serde("msg:\n  |2-\n    indented\n  less\n", "msg", "  indented\nless");
   assert_matches_yaml_serde("|2-\n    indented\n  less\n", "", "  indented\nless");
 }
-
-// --- quote_style recognition & enforcement ---
 
 #[test]
 fn test_get_quote_style_recognizes_all_block_scalar_modifiers() {
@@ -323,8 +315,6 @@ fn test_enforce_quotes_block_to_double_honors_indent_chomping_and_folding() {
   doc3.enforce_quotes_at(&QuoteStyle::Double, Some("msg")).unwrap();
   assert_eq!(parse(&doc3.to_string()).get("msg"), Some("hello\n\n".to_string()));
 }
-
-// --- set preserves block scalar header, modifiers, explicit indent, and chomping ---
 
 #[test]
 fn test_set_preserves_block_scalar_headers_and_modifiers() {
@@ -530,8 +520,6 @@ fn test_set_adds_indent_indicator_when_first_line_starts_with_spaces() {
   assert_eq!(doc_comment.get_quote_style("msg"), Some("literal-clip"));
 }
 
-// --- Moving block scalars to another map ---
-
 fn assert_rename_keeps_value(yaml: &str, expected: &str) {
   let value = parse(yaml).get("a.msg");
   let mut document = parse(yaml);
@@ -607,8 +595,6 @@ fn test_failed_rename_leaves_the_document_alone() {
   assert_eq!(document.to_string(), yaml);
 }
 
-// --- Whitespace and comments below a block scalar ---
-
 #[test]
 fn test_set_drops_old_whitespace_only_lines_from_the_new_value() {
   for header in ["|", "|-", "|+", ">", ">-", ">+"] {
@@ -662,8 +648,6 @@ fn test_set_uses_a_valid_indicator_for_deeply_indented_content() {
   assert_matches_yaml_serde(&document.to_string(), "msg", "  x\ny\n");
 }
 
-// --- The final line break is optional when matching ---
-
 #[test]
 fn test_conditions_match_block_scalars_without_their_final_line_break() {
   for header in ["|", "|+", "|-", ">"] {
@@ -708,8 +692,6 @@ fn test_sorting_by_keep_scalars_is_stable() {
   assert_eq!(document.get_all("items[].id"), ["1", "3", "2"]);
 }
 
-// --- Block scalars as keys ---
-
 #[test]
 fn test_block_scalar_keys_can_be_selected() {
   let yaml = "m:\n  ? |\n    a\n  : 1\n  b: 2\n";
@@ -747,8 +729,6 @@ fn test_collection_style_quotes_keys_that_need_it() {
   document.enforce_collection_style("block", Some("m")).unwrap();
   assert_eq!(document.to_string(), "m:\n  \"a: b\": 1\n  \"#c\": 2\n");
 }
-
-// --- Output ---
 
 #[cfg(feature = "cli")]
 #[test]

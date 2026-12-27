@@ -153,7 +153,7 @@ pub fn find_entry_by_key(map: &BlockMap, key: &str) -> Option<BlockMapEntry> {
   find(|key_text, key| key_text == key).or_else(|| find(matches_text))
 }
 
-/// Block scalars usually end in a line break that selectors, conditions and sort orders have no practical way to spell, so it may be left out.
+/// Selectors, conditions and sort orders can't easily spell the final line break of a block scalar, so it's optional.
 pub fn matches_text(text: &str, expected: &str) -> bool {
   text == expected || text.trim_end_matches('\n') == expected
 }
@@ -965,14 +965,12 @@ pub fn block_scalar_base_indent(block_scalar: &SyntaxNode) -> usize {
     .unwrap_or(0)
 }
 
-/// How far the content is indented, taken from its first line that isn't only spaces.
 fn detect_content_indent<'a>(mut lines: impl Iterator<Item = &'a str>) -> Option<usize> {
   lines
     .find(|line| line.bytes().any(|byte| byte != b' '))
     .map(|line| line.bytes().take_while(|&byte| byte == b' ').count())
 }
 
-/// The indentation of the content relative to its parent, or `None` when there is no content to take it from.
 pub fn block_scalar_relative_indent(block_scalar: &SyntaxNode) -> Option<usize> {
   if let Some(indent) = parse_block_scalar_node_header(block_scalar).and_then(|header| header.indent) {
     return Some(indent);
@@ -984,7 +982,6 @@ pub fn block_scalar_relative_indent(block_scalar: &SyntaxNode) -> Option<usize> 
   content_indent.checked_sub(block_scalar_base_indent(block_scalar)).filter(|indent| *indent > 0)
 }
 
-/// The scalar as it's written, with its content moved from its current parent indentation to `base_indent`.
 pub fn reindent_block_scalar(block_scalar: &SyntaxNode, base_indent: usize) -> String {
   let current_base = block_scalar_base_indent(block_scalar);
   let indent = " ".repeat(base_indent);

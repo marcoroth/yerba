@@ -55,7 +55,10 @@ impl Args {
             eprintln!("{} from {}", ui::pending(format!("Removed {} {noun}", duplicates.len())), resolved_file);
 
             for duplicate in &duplicates {
-              eprintln!("  {}", ui::subtle(format!("line {}: {} == {}", duplicate.line, by, duplicate.value)));
+              eprintln!(
+                "  {}",
+                ui::subtle(format!("line {}: {} == {}", duplicate.line, by, duplicate.value.trim_end_matches('\n')))
+              );
             }
 
             output(&resolved_file, &document, self.dry_run);
@@ -63,7 +66,10 @@ impl Args {
             eprintln!("{} in {}", ui::failure(format!("Found {} {noun}", duplicates.len())), resolved_file);
 
             for duplicate in &duplicates {
-              eprintln!("  {}", ui::subtle(format!("line {}: {} == {}", duplicate.line, by, duplicate.value)));
+              eprintln!(
+                "  {}",
+                ui::subtle(format!("line {}: {} == {}", duplicate.line, by, duplicate.value.trim_end_matches('\n')))
+              );
             }
 
             process::exit(1);

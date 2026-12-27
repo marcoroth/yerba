@@ -26,9 +26,57 @@ impl Document {
         .get(source_selector)
         .ok_or_else(|| YerbaError::SelectorNotFound(source_selector.to_string()))?;
 
-      self.delete(source_selector)?;
-      self.insert_into(destination_selector, &value, InsertPosition::Last)
+      let block_scalar = self.navigate(source_selector).ok().and_then(|node| own_block_scalar(&node));
+      let original = self.source_text();
+
+      let result = self
+        .delete(source_selector)
+        .and_then(|_| self.insert_moved_value(destination_selector, &value, block_scalar.as_ref()));
+
+      if result.is_err() {
+        self.reparse(&original)?;
+      }
+
+      result
     }
+  }
+
+  fn insert_moved_value(&mut self, selector: &str, value: &str, block_scalar: Option<&SyntaxNode>) -> Result<(), YerbaError> {
+    // `insert_into` takes these as YAML source, but here the value is text.
+    let is_text = block_scalar.is_some() || value.is_empty() || value.contains('\n') || value.starts_with("- ");
+
+    if !is_text {
+      return self.insert_into(selector, value, InsertPosition::Last);
+    }
+
+    self.insert_into(selector, &format_scalar_value(value, SyntaxKind::DOUBLE_QUOTED_SCALAR), InsertPosition::Last)?;
+
+    let Some(block_scalar) = block_scalar else { return Ok(()) };
+    let Some(entry) = self.find_entry(selector) else { return Ok(()) };
+
+    // A sequence as the destination takes the value as a new item, which stays quoted.
+    if find_block_sequence(&entry).is_some() {
+      return Ok(());
+    }
+
+    let Some(token) = entry.children().last().and_then(|node| find_scalar_token(&node)) else {
+      return Ok(());
+    };
+
+    let mut text = reindent_block_scalar(block_scalar, block_scalar_base_indent(&entry));
+
+    if value.ends_with('\n') && usize::from(token.text_range().end()) == self.source_text().len() {
+      text.push('\n');
+    }
+
+    // The quoted value is already correct, so the block style is only used where it reads back the same.
+    let quoted = self.source_text();
+
+    if self.replace_token(&token, &text).is_err() || self.get(selector).as_deref() != Some(value) {
+      self.reparse(&quoted)?;
+    }
+
+    Ok(())
   }
 
   pub fn delete(&mut self, selector: &str) -> Result<(), YerbaError> {
@@ -210,4 +258,16 @@ impl Document {
 
     self.apply_edit(removal_range(sequence.syntax()), "[]")
   }
+}
+
+/// The block scalar that is the node's whole value, as opposed to one nested in a collection.
+fn own_block_scalar(node: &SyntaxNode) -> Option<SyntaxNode> {
+  let first = node.descendants().find(|descendant| {
+    matches!(
+      descendant.kind(),
+      SyntaxKind::BLOCK_SCALAR | SyntaxKind::BLOCK_MAP | SyntaxKind::BLOCK_SEQ | SyntaxKind::FLOW_MAP | SyntaxKind::FLOW_SEQ
+    )
+  })?;
+
+  (first.kind() == SyntaxKind::BLOCK_SCALAR).then_some(first)
 }

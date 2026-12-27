@@ -1004,7 +1004,7 @@ fn should_adjust_gap(entry: &BlankLineEntry, previous: &BlankLineEntry, options:
 
 fn matches_key(key: Option<&str>, keys: &[String]) -> bool {
   match key {
-    Some(key) => keys.iter().any(|wanted| wanted == key),
+    Some(key) => keys.iter().any(|wanted| matches_text(key, wanted)),
     None => false,
   }
 }

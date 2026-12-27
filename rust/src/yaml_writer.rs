@@ -91,7 +91,7 @@ pub fn yaml_value_to_flow_text(value: &yaml_serde::Value) -> String {
         .iter()
         .map(|(key, value)| {
           let key_string = match key {
-            yaml_serde::Value::String(string) => string.clone(),
+            yaml_serde::Value::String(string) => format_key(string, crate::syntax::is_plain_safe_in_flow),
             _ => format!("{:?}", key),
           };
 
@@ -127,7 +127,7 @@ pub fn yaml_value_to_block_text(value: &yaml_serde::Value, indent: usize) -> Str
       .iter()
       .map(|(key, value)| {
         let key_string = match key {
-          yaml_serde::Value::String(string) => string.clone(),
+          yaml_serde::Value::String(string) => format_key(string, crate::syntax::is_plain_safe),
           _ => format!("{:?}", key),
         };
         match value {
@@ -144,6 +144,15 @@ pub fn yaml_value_to_block_text(value: &yaml_serde::Value, indent: usize) -> Str
       .join("\n"),
 
     _ => format!("{}{}", prefix, yaml_value_to_flow_text(value)),
+  }
+}
+
+/// Only quotes keys that can't be written plain. Keys like `1` or `yes` may be plain in the source, and quoting those would change their type.
+fn format_key(key: &str, is_plain_safe: fn(&str) -> bool) -> String {
+  if is_plain_safe(key) {
+    key.to_string()
+  } else {
+    crate::syntax::format_scalar_value(key, yaml_parser::SyntaxKind::DOUBLE_QUOTED_SCALAR)
   }
 }
 

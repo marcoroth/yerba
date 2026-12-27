@@ -98,8 +98,8 @@ impl Document {
     let values: Vec<String> = target_nodes.iter().filter_map(extract_scalar_text).collect();
 
     match operator {
-      "==" => values.iter().any(|value| value == &right),
-      "!=" => values.iter().all(|value| value != &right),
+      "==" => values.iter().any(|value| matches_text(value, &right)),
+      "!=" => !values.iter().any(|value| matches_text(value, &right)),
       "contains" => {
         if values.iter().any(|value| value == &right || value.contains(&right)) {
           return true;
@@ -166,16 +166,16 @@ impl Document {
     let result = match operator {
       "==" => {
         if has_brackets {
-          self.get_all(&full_selector).iter().any(|value| value == &right)
+          self.get_all(&full_selector).iter().any(|value| matches_text(value, &right))
         } else {
-          self.get(&full_selector).unwrap_or_default() == right
+          matches_text(&self.get(&full_selector).unwrap_or_default(), &right)
         }
       }
       "!=" => {
         if has_brackets {
-          self.get_all(&full_selector).iter().all(|value| value != &right)
+          self.get_all(&full_selector).iter().all(|value| !matches_text(value, &right))
         } else {
-          self.get(&full_selector).unwrap_or_default() != right
+          !matches_text(&self.get(&full_selector).unwrap_or_default(), &right)
         }
       }
       "contains" => {

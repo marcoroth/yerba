@@ -141,13 +141,21 @@ pub fn is_map_key(token: &SyntaxToken) -> bool {
 }
 
 pub fn find_entry_by_key(map: &BlockMap, key: &str) -> Option<BlockMapEntry> {
-  map.entries().find(|entry| {
-    entry
-      .key()
-      .and_then(|key_node| extract_scalar_text(key_node.syntax()))
-      .map(|key_text| key_text == key)
-      .unwrap_or(false)
-  })
+  let find = |matches: fn(&str, &str) -> bool| {
+    map.entries().find(|entry| {
+      entry
+        .key()
+        .and_then(|key_node| extract_scalar_text(key_node.syntax()))
+        .is_some_and(|key_text| matches(&key_text, key))
+    })
+  };
+
+  find(|key_text, key| key_text == key).or_else(|| find(matches_text))
+}
+
+/// Block scalars usually end in a line break that selectors, conditions and sort orders have no practical way to spell, so it may be left out.
+pub fn matches_text(text: &str, expected: &str) -> bool {
+  text == expected || text.trim_end_matches('\n') == expected
 }
 
 pub fn find_scalar_token(node: &SyntaxNode) -> Option<SyntaxToken> {
@@ -957,6 +965,50 @@ pub fn block_scalar_base_indent(block_scalar: &SyntaxNode) -> usize {
     .unwrap_or(0)
 }
 
+/// How far the content is indented, taken from its first line that isn't only spaces.
+fn detect_content_indent<'a>(mut lines: impl Iterator<Item = &'a str>) -> Option<usize> {
+  lines
+    .find(|line| line.bytes().any(|byte| byte != b' '))
+    .map(|line| line.bytes().take_while(|&byte| byte == b' ').count())
+}
+
+/// The indentation of the content relative to its parent, or `None` when there is no content to take it from.
+pub fn block_scalar_relative_indent(block_scalar: &SyntaxNode) -> Option<usize> {
+  if let Some(indent) = parse_block_scalar_node_header(block_scalar).and_then(|header| header.indent) {
+    return Some(indent);
+  }
+
+  let text = block_scalar.text().to_string();
+  let content_indent = detect_content_indent(split_lines_with_breaks(&text).into_iter().skip(1).map(|(line, _)| line))?;
+
+  content_indent.checked_sub(block_scalar_base_indent(block_scalar)).filter(|indent| *indent > 0)
+}
+
+/// The scalar as it's written, with its content moved from its current parent indentation to `base_indent`.
+pub fn reindent_block_scalar(block_scalar: &SyntaxNode, base_indent: usize) -> String {
+  let current_base = block_scalar_base_indent(block_scalar);
+  let indent = " ".repeat(base_indent);
+  let text = block_scalar.text().to_string();
+
+  text
+    .split('\n')
+    .enumerate()
+    .map(|(index, line)| {
+      let leading_spaces = line.bytes().take_while(|&byte| byte == b' ').count();
+      let rest = &line[leading_spaces.min(current_base)..];
+
+      if index == 0 {
+        line.to_string()
+      } else if rest.trim_end_matches('\r').is_empty() {
+        rest.to_string()
+      } else {
+        format!("{}{}", indent, rest)
+      }
+    })
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
 fn trailing_block_whitespace(block_scalar: &SyntaxNode) -> (String, bool) {
   let mut trailing = String::new();
   let mut next = block_scalar.last_token().and_then(|token| token.next_token());
@@ -1111,10 +1163,7 @@ pub fn extract_block_scalar(block_scalar: &SyntaxNode) -> String {
 
   let content_indent = match header.indent {
     Some(explicit) => Some(block_scalar_base_indent(block_scalar) + explicit),
-    None => raw_lines
-      .iter()
-      .find(|(line, _)| line.bytes().any(|byte| byte != b' '))
-      .map(|(line, _)| line.bytes().take_while(|&byte| byte == b' ').count()),
+    None => detect_content_indent(raw_lines.iter().map(|(line, _)| *line)),
   };
 
   let dedented: Vec<(&str, bool)> = raw_lines

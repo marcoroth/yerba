@@ -529,3 +529,251 @@ fn test_set_adds_indent_indicator_when_first_line_starts_with_spaces() {
   assert_eq!(doc_comment.get("msg"), Some("  indented\nless\n".to_string()));
   assert_eq!(doc_comment.get_quote_style("msg"), Some("literal-clip"));
 }
+
+// --- Moving block scalars to another map ---
+
+fn assert_rename_keeps_value(yaml: &str, expected: &str) {
+  let value = parse(yaml).get("a.msg");
+  let mut document = parse(yaml);
+
+  document.rename("a.msg", "b.msg").unwrap();
+
+  let text = document.to_string();
+  assert_eq!(text, expected);
+  assert_eq!(document.get("b.msg"), value);
+
+  let parsed: yaml_serde::Value = yaml_serde::from_str(&text).unwrap();
+  assert_eq!(lookup_yaml_serde(&parsed, "b.msg"), value.as_deref(), "on:\n{text}");
+}
+
+#[test]
+fn test_rename_to_other_map_keeps_block_scalar_text() {
+  for text in ["key: value", "# heading", "@mention", "[draft] x", "- item", "123", "\"quoted\" text"] {
+    for header in ["|", ">", "|-", "|+"] {
+      assert_rename_keeps_value(
+        &format!("a:\n  z: 1\n  msg: {header}\n    {text}\nb:\n  x: 1\n"),
+        &format!("a:\n  z: 1\nb:\n  x: 1\n  msg: {header}\n    {text}\n"),
+      );
+    }
+  }
+}
+
+#[test]
+fn test_rename_to_other_map_keeps_multi_line_block_scalar() {
+  assert_rename_keeps_value(
+    "a:\n  msg: | # note\n      k: v\n        deeper\n\n      last\n  z: 1\nb:\n  x: 1\n",
+    "a:\n  z: 1\nb:\n  x: 1\n  msg: | # note\n      k: v\n        deeper\n\n      last\n",
+  );
+  assert_rename_keeps_value(
+    "a:\n  msg: |2-\n      indented\n    less\n  z: 1\nb:\n  x: 1\n",
+    "a:\n  z: 1\nb:\n  x: 1\n  msg: |2-\n      indented\n    less\n",
+  );
+}
+
+#[test]
+fn test_rename_moves_block_scalar_between_depths() {
+  let mut document = parse("a:\n  b:\n    msg: |\n      one\n      two\n    z: 1\nc: 1\n");
+  document.rename("a.b.msg", "msg").unwrap();
+  assert_eq!(document.to_string(), "a:\n  b:\n    z: 1\nc: 1\nmsg: |\n  one\n  two\n");
+
+  document.rename("msg", "a.b.msg").unwrap();
+  assert_eq!(document.to_string(), "a:\n  b:\n    z: 1\n    msg: |\n      one\n      two\nc: 1\n");
+}
+
+#[test]
+fn test_rename_keeps_empty_and_quoted_multi_line_values() {
+  let mut document = parse("a:\n  z: 1\n  msg: |\nb:\n  x: 1\n");
+  document.rename("a.msg", "b.msg").unwrap();
+  assert_eq!(document.get("b.msg"), Some(String::new()));
+
+  let mut document = parse("a:\n  msg: \"k: v\\nl: w\"\n  z: 1\nb:\n  x: 1\n");
+  document.rename("a.msg", "b.msg").unwrap();
+  assert_eq!(document.to_string(), "a:\n  z: 1\nb:\n  x: 1\n  msg: \"k: v\\nl: w\"\n");
+}
+
+#[test]
+fn test_rename_onto_a_sequence_adds_the_block_scalar_as_an_item() {
+  let mut document = parse("a:\n  msg: |\n    k: v\n  z: 1\nlist:\n  - one\n  - two\n");
+  document.rename("a.msg", "list").unwrap();
+  assert_eq!(document.to_string(), "a:\n  z: 1\nlist:\n  - one\n  - two\n  - \"k: v\\n\"\n");
+}
+
+#[test]
+fn test_failed_rename_leaves_the_document_alone() {
+  let yaml = "a:\n  msg: |\n    text\n  z: 1\nb:\n  x: 1\n";
+  let mut document = parse(yaml);
+
+  assert!(document.rename("a.msg", "b.x").is_err());
+  assert_eq!(document.to_string(), yaml);
+}
+
+// --- Whitespace and comments below a block scalar ---
+
+#[test]
+fn test_set_drops_old_whitespace_only_lines_from_the_new_value() {
+  for header in ["|", "|-", "|+", ">", ">-", ">+"] {
+    for value in ["x\n\ny", "x\n\ny\n", "x\n\ny\n\n"] {
+      for blank in ["    \n", "        \n", "\n      \n"] {
+        let mut document = parse(&format!("msg: {header}\n    hello\n{blank}next: 1\n"));
+        document.set("msg", value).unwrap();
+
+        assert_eq!(document.get("msg").as_deref(), Some(value), "{header:?} {blank:?}");
+        let parsed: yaml_serde::Value = yaml_serde::from_str(&document.to_string()).unwrap();
+        assert_eq!(parsed["msg"].as_str(), Some(value));
+        assert_eq!(parsed["next"].as_i64(), Some(1));
+      }
+    }
+  }
+}
+
+#[test]
+fn test_setting_a_value_to_itself_does_not_grow_the_document() {
+  let mut document = parse("msg: |\n  a\n  b\n    \nnext: 1\n");
+  let value = document.get("msg").unwrap();
+
+  document.set("msg", &value).unwrap();
+  let once = document.to_string();
+  document.set("msg", &value).unwrap();
+
+  assert_eq!(document.to_string(), once);
+  assert_eq!(document.get("msg"), Some(value));
+}
+
+#[test]
+fn test_set_keeps_a_following_comment_and_the_content_indentation() {
+  let mut document = parse("script: |\n    echo one\n  # run nightly\nnext: 1\n");
+  document.set("script", "echo a\necho b\n").unwrap();
+  assert_eq!(document.to_string(), "script: |\n    echo a\n    echo b\n  # run nightly\nnext: 1\n");
+
+  let mut document = parse("- script: |\n        echo one\n    # run nightly\n  next: 1\n");
+  document.set("[0].script", "echo a\necho b").unwrap();
+  assert_eq!(
+    document.to_string(),
+    "- script: |-\n        echo a\n        echo b\n    # run nightly\n  next: 1\n"
+  );
+  assert_eq!(document.get("[0].script").as_deref(), Some("echo a\necho b"));
+}
+
+#[test]
+fn test_set_uses_a_valid_indicator_for_deeply_indented_content() {
+  let mut document = parse("msg: |\n            old\nnext: 1\n");
+  document.set("msg", "  x\ny\n").unwrap();
+
+  assert_matches_yaml_serde(&document.to_string(), "msg", "  x\ny\n");
+}
+
+// --- The final line break is optional when matching ---
+
+#[test]
+fn test_conditions_match_block_scalars_without_their_final_line_break() {
+  for header in ["|", "|+", "|-", ">"] {
+    let document = parse(&format!("- id: {header}\n    talk-1\n  title: A\n- id: talk-2\n  title: B\n"));
+
+    assert_eq!(document.filter("[]", ".id == talk-1").unwrap().len(), 1);
+    assert_eq!(document.filter("[]", ".id != talk-1").unwrap().len(), 1);
+    assert!(document.evaluate_condition("[0]", ".id == talk-1").unwrap());
+    assert!(!document.evaluate_condition("[0]", ".id != talk-1").unwrap());
+
+    let nested = parse(&format!("status: {header}\n  published\n"));
+    assert!(nested.evaluate_condition("", ".status == published").unwrap());
+    assert!(!nested.evaluate_condition("", ".status != published").unwrap());
+  }
+
+  let document = parse("- id: |\n    talk-1\n");
+  assert_eq!(document.filter("[]", ".id == \"talk-1\n\"").unwrap().len(), 1);
+  assert_eq!(document.filter("[]", ".id == talk").unwrap().len(), 0);
+}
+
+#[test]
+fn test_reorder_items_by_block_scalar_labels() {
+  let yaml = "- title: |\n    B\n  id: 1\n- title: |\n    A\n  id: 2\n";
+
+  for order in [["A", "B"], ["A\n", "B\n"]] {
+    let mut document = parse(yaml);
+    document.reorder_items("", ".title", &order).unwrap();
+    assert_eq!(document.get_all("[].id"), ["2", "1"]);
+  }
+}
+
+#[test]
+fn test_sorting_by_keep_scalars_is_stable() {
+  let mut document = parse("items:\n  - id: 1\n    t: |+\n      a\n\n    z: 9\n  - id: 2\n    t: b\n  - id: 3\n    t: |+\n      a\n\n");
+  let fields = [yerba::SortField::asc("t")];
+
+  document.sort_items("items", &fields, true).unwrap();
+  let once = document.to_string();
+  document.sort_items("items", &fields, true).unwrap();
+
+  assert_eq!(document.to_string(), once);
+  assert_eq!(document.get_all("items[].id"), ["1", "3", "2"]);
+}
+
+// --- Block scalars as keys ---
+
+#[test]
+fn test_block_scalar_keys_can_be_selected() {
+  let yaml = "m:\n  ? |\n    a\n  : 1\n  b: 2\n";
+  assert_eq!(parse(yaml).get("m.a").as_deref(), Some("1"));
+
+  for selector in ["m.a", "m.a\n"] {
+    let mut document = parse(yaml);
+    document.set_plain(selector, "9").unwrap();
+    assert_eq!(document.to_string(), "m:\n  ? |\n    a\n  : 9\n  b: 2\n");
+  }
+
+  let mut document = parse(yaml);
+  document.sort_keys("m", &["b", "a"]).unwrap();
+  assert_eq!(document.to_string(), "m:\n  b: 2\n  ? |\n    a\n  : 1\n");
+
+  let mut document = parse(yaml);
+  document.delete("m.a").unwrap();
+  assert_eq!(document.to_string(), "m:\n  b: 2\n");
+}
+
+#[test]
+fn test_exact_keys_win_over_keys_with_a_final_line_break() {
+  let document = parse("? |\n  a\n: 1\na: 2\n");
+  assert_eq!(document.get("a").as_deref(), Some("2"));
+}
+
+#[test]
+fn test_collection_style_quotes_keys_that_need_it() {
+  let mut document = parse("m:\n  ? |\n    a\n  : 1\n  \"a, b\": 2\n  1: 3\n  plain: 4\n");
+  document.enforce_collection_style("flow", Some("m")).unwrap();
+  assert_eq!(document.to_string(), "m: {\"a\\n\": 1, \"a, b\": 2, 1: 3, plain: 4}\n");
+  assert!(yaml_serde::from_str::<yaml_serde::Value>(&document.to_string()).is_ok());
+
+  let mut document = parse("m: {\"a: b\": 1, \"#c\": 2}\n");
+  document.enforce_collection_style("block", Some("m")).unwrap();
+  assert_eq!(document.to_string(), "m:\n  \"a: b\": 1\n  \"#c\": 2\n");
+}
+
+// --- Output ---
+
+#[cfg(feature = "cli")]
+#[test]
+fn test_raw_output_prints_one_line_per_value() {
+  let directory = std::env::temp_dir().join(format!("yerba-raw-{}", std::process::id()));
+  std::fs::create_dir_all(&directory).unwrap();
+  let file = directory.join("raw.yml");
+  std::fs::write(&file, "- id: |\n    a\n- id: b\n").unwrap();
+
+  let output = std::process::Command::new(env!("CARGO_BIN_EXE_yerba"))
+    .args(["get", file.to_str().unwrap(), "[].id", "--raw"])
+    .output()
+    .unwrap();
+
+  std::fs::remove_dir_all(&directory).unwrap();
+  assert_eq!(String::from_utf8(output.stdout).unwrap(), "a\nb\n");
+}
+
+#[test]
+fn test_annotations_escape_line_breaks() {
+  let annotation = yerba::error::GitHubAnnotation {
+    level: "error ",
+    file: "a.yml".to_string(),
+    line: Some(3),
+    message: "duplicate: \"a\n\"".to_string(),
+  };
+  assert_eq!(annotation.to_string(), "::error file=a.yml,line=3::duplicate: \"a%0A\"");
+}

@@ -338,6 +338,7 @@ impl Args {
           yerba::json::resolve_select_field(item, field).as_str().unwrap_or("").to_string()
         }
       })
+      .map(|label| label.trim_end_matches('\n').to_string())
       .collect();
 
     let context_values: Vec<Vec<String>> = items

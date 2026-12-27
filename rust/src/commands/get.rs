@@ -202,6 +202,7 @@ impl Args {
     if self.raw {
       for value in &all_results {
         match value {
+          serde_json::Value::String(string) if string.ends_with('\n') => print!("{}", string),
           serde_json::Value::String(string) => println!("{}", string),
           serde_json::Value::Null => println!("null"),
           serde_json::Value::Bool(boolean) => println!("{}", boolean),

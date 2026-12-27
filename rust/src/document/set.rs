@@ -74,13 +74,11 @@ fn value_span(node: &SyntaxNode) -> Option<ValueSpan> {
 
 fn scalar_edit(source: &str, node: &SyntaxNode, value: &str, plain: bool) -> Option<(TextRange, String)> {
   if let Some(block_scalar) = node.descendants().find(|child| child.kind() == SyntaxKind::BLOCK_SCALAR) {
-    let replacement = if plain {
-      value.to_string()
-    } else {
-      Document::block_scalar_replacement(source, &block_scalar, value)
-    };
+    if plain {
+      return Some((block_scalar.text_range(), value.to_string()));
+    }
 
-    return Some((block_scalar.text_range(), replacement));
+    return Some(Document::block_scalar_edit(source, &block_scalar, value));
   }
 
   if holds_collection(node) {
@@ -98,6 +96,17 @@ fn scalar_edit(source: &str, node: &SyntaxNode, value: &str, plain: bool) -> Opt
   };
 
   Some((scalar_token.text_range(), replacement))
+}
+
+fn blank_lines_below(whitespace: &str, content_indent: usize) -> String {
+  let mut lines: Vec<&str> = whitespace.split('\n').collect();
+  let last_of_value = lines.iter().rposition(|line| line.trim_end_matches('\r').len() > content_indent);
+
+  if let Some(position) = last_of_value {
+    lines.drain(1..=position);
+  }
+
+  lines.join("\n").replace([' ', '\t'], "")
 }
 
 fn replacement_text(span: &ValueSpan, value: &str) -> String {
@@ -224,9 +233,9 @@ impl Document {
       }
 
       let source = self.source_text();
-      let new_text = Self::block_scalar_replacement(&source, &block_scalar, value);
+      let (range, new_text) = Self::block_scalar_edit(&source, &block_scalar, value);
 
-      return self.apply_edit(block_scalar.text_range(), &new_text);
+      return self.apply_edit(range, &new_text);
     }
 
     if holds_collection(&current_node) {
@@ -249,6 +258,11 @@ impl Document {
 
   fn set_valueless_entry(&mut self, selector: &str, value: &str, plain: bool) -> Option<Result<(), YerbaError>> {
     let entry = self.find_entry(selector)?;
+
+    if BlockMapEntry::cast(entry.clone())?.value().is_some() {
+      return None;
+    }
+
     let colon = entry.children_with_tokens().find(|element| element.kind() == SyntaxKind::COLON)?;
     let text = if plain {
       value.to_string()
@@ -259,32 +273,78 @@ impl Document {
     Some(self.apply_edit(TextRange::empty(colon.text_range().end()), &format!(" {}", text)))
   }
 
-  fn block_scalar_replacement(source: &str, block_scalar: &SyntaxNode, value: &str) -> String {
+  fn block_scalar_edit(source: &str, block_scalar: &SyntaxNode, value: &str) -> (TextRange, String) {
+    let range = block_scalar.text_range();
+
     if value.is_empty() {
-      return "\"\"".to_string();
+      return (range, "\"\"".to_string());
     }
 
     if !value.contains('\n') {
-      return format!("\"{}\"", value.replace('"', "\\\""));
+      return (range, format_scalar_value(value, SyntaxKind::DOUBLE_QUOTED_SCALAR));
     }
 
-    let offset: usize = block_scalar.text_range().start().into();
-    let line_start = line_start_at(source, offset);
-    let key_indent = source[line_start..offset].len() - source[line_start..offset].trim_start().len();
-    let indent = " ".repeat(key_indent + 2);
+    let body = value.trim_end_matches('\n');
+    let trailing_newlines = value.len() - body.len();
 
-    let indented_lines: Vec<String> = value
+    if body.is_empty() {
+      return (range, format_scalar_value(value, SyntaxKind::DOUBLE_QUOTED_SCALAR));
+    }
+
+    let current_header = block_scalar_header_text(block_scalar);
+    let parsed_header = parse_block_scalar_header(&current_header);
+    let (style, chomping) = Self::block_scalar_style_for(parsed_header, body, trailing_newlines);
+
+    let starts_with_whitespace = body.split('\n').find(|line| !line.is_empty()).is_some_and(|line| line.starts_with([' ', '\t']));
+
+    // A shallower body could absorb a comment below it.
+    let relative_indent = match block_scalar_relative_indent(block_scalar).unwrap_or(2) {
+      indent if starts_with_whitespace => indent.min(9),
+      indent => indent,
+    };
+
+    let mut header = rewrite_block_scalar_header(&current_header, style, chomping)
+      .unwrap_or_else(|| BlockScalarHeader { style, chomping, indent: None }.to_quote_style().block_header().to_string());
+
+    if starts_with_whitespace {
+      header = ensure_block_scalar_indent_indicator(&header, relative_indent);
+    }
+
+    let indent = " ".repeat(block_scalar_base_indent(block_scalar) + relative_indent);
+    let lines: Vec<String> = body
       .split('\n')
-      .enumerate()
-      .map(|(index, line)| {
-        if line.is_empty() && index > 0 {
-          String::new()
-        } else {
-          format!("{}{}", indent, line)
-        }
-      })
+      .map(|line| if line.is_empty() { String::new() } else { format!("{}{}", indent, line) })
       .collect();
 
-    format!("|-\n{}", indented_lines.join("\n"))
+    let replacement = format!("{}\n{}", header, lines.join("\n"));
+
+    let full_range = TextRange::new(range.start(), block_scalar_trailing_range_end(block_scalar));
+
+    let blank_lines = blank_lines_below(&source[usize::from(range.end())..usize::from(full_range.end())], indent.len());
+
+    match chomping {
+      Chomping::Strip => (full_range, format!("{}{}", replacement, blank_lines)),
+      Chomping::Clip if blank_lines.is_empty() => (full_range, format!("{}\n", replacement)),
+      Chomping::Clip => (full_range, format!("{}{}", replacement, blank_lines)),
+      Chomping::Keep => (full_range, format!("{}{}", replacement, "\n".repeat(trailing_newlines))),
+    }
+  }
+
+  fn block_scalar_style_for(current: Option<BlockScalarHeader>, body: &str, trailing_newlines: usize) -> (BlockScalarStyle, Chomping) {
+    let folds_unchanged = fold_block_lines(&body.split('\n').collect::<Vec<_>>()) == body;
+
+    let style = match current {
+      Some(header) if header.style == BlockScalarStyle::Folded && folds_unchanged => BlockScalarStyle::Folded,
+      _ => BlockScalarStyle::Literal,
+    };
+
+    let chomping = match (current.map(|header| header.chomping), trailing_newlines) {
+      (_, 0) => Chomping::Strip,
+      (Some(Chomping::Keep), _) => Chomping::Keep,
+      (_, 1) => Chomping::Clip,
+      _ => Chomping::Keep,
+    };
+
+    (style, chomping)
   }
 }

@@ -51,7 +51,7 @@ impl Document {
         entry
           .key()
           .and_then(|key_node| extract_scalar_text(key_node.syntax()))
-          .map(|key_text| key_text == reference)
+          .map(|key_text| matches_text(&key_text, reference))
           .unwrap_or(false)
       })
       .map(|(index, _entry)| index)
@@ -114,7 +114,7 @@ impl Document {
     let unknown_keys: Vec<String> = map
       .entries()
       .filter_map(|entry| entry.key().and_then(|key_node| extract_scalar_text(key_node.syntax())))
-      .filter(|key_name| !key_order.contains(&key_name.as_str()))
+      .filter(|key_name| !key_order.iter().any(|key| matches_text(key_name, key)))
       .collect();
 
     if unknown_keys.is_empty() {
@@ -208,7 +208,7 @@ impl Document {
         if let Some(map) = find_block_map(entry.syntax()) {
           for map_entry in map.entries() {
             if let Some(key_name) = map_entry.key().and_then(|key_node| extract_scalar_text(key_node.syntax())) {
-              if !key_order.contains(&key_name.as_str()) && !all_unknown.contains(&key_name) {
+              if !key_order.iter().any(|key| matches_text(&key_name, key)) && !all_unknown.contains(&key_name) {
                 all_unknown.push(key_name);
               }
             }
@@ -309,9 +309,10 @@ impl Document {
     let mut moves: Vec<usize> = Vec::new();
 
     for desired in desired_order {
-      let found = labels.iter().enumerate().find(|(index, label)| label.as_str() == *desired && !used[*index]);
+      let find = |matches: fn(&str, &str) -> bool| (0..labels.len()).find(|&index| !used[index] && matches(&labels[index], desired));
+      let found = find(|label, desired| label == desired).or_else(|| find(|label, desired| label.trim() == desired.trim()));
 
-      if let Some((index, _)) = found {
+      if let Some(index) = found {
         moves.push(index);
         used[index] = true;
       } else {
@@ -373,8 +374,8 @@ fn sort_map_edit(map: &BlockMap, key_order: &[&str]) -> Option<(TextRange, Strin
   let original_keys: Vec<String> = keyed.iter().map(|(key, _)| key.clone()).collect();
 
   keyed.sort_by(|(key_a, _), (key_b, _)| {
-    let position_a = key_order.iter().position(|&key| key == key_a);
-    let position_b = key_order.iter().position(|&key| key == key_b);
+    let position_a = key_order.iter().position(|key| matches_text(key_a, key));
+    let position_b = key_order.iter().position(|key| matches_text(key_b, key));
 
     match (position_a, position_b) {
       (Some(a), Some(b)) => a.cmp(&b),
@@ -470,7 +471,10 @@ fn entry_sort_values(entry: &yaml_parser::ast::BlockSeqEntry, sort_fields: &[Sor
         scalar_value()
       } else {
         let nodes = navigate_from_node(entry.syntax(), &field.selector);
-        nodes.first().and_then(extract_scalar_text).unwrap_or_default()
+        let text = nodes.first().and_then(extract_scalar_text).unwrap_or_default();
+
+        // Moving an entry can change its trailing blank lines, so they can't affect the order.
+        text.trim_end_matches('\n').to_string()
       }
     })
     .collect()

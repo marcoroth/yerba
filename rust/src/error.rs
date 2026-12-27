@@ -129,9 +129,11 @@ pub struct GitHubAnnotation {
 
 impl std::fmt::Display for GitHubAnnotation {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let message = self.message.replace('%', "%25").replace('\r', "%0D").replace('\n', "%0A");
+
     match self.line {
-      Some(line) => write!(f, "::{}file={},line={}::{}", self.level, self.file, line, self.message),
-      None => write!(f, "::{}file={}::{}", self.level, self.file, self.message),
+      Some(line) => write!(f, "::{}file={},line={}::{}", self.level, self.file, line, message),
+      None => write!(f, "::{}file={}::{}", self.level, self.file, message),
     }
   }
 }

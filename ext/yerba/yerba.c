@@ -713,7 +713,17 @@ static struct TypedValue ruby_to_typed_value(VALUE value, char *number_buffer) {
     result.text = number_buffer;
     result.type = YERBA_VALUE_TYPE_INTEGER;
   } else if (RB_FLOAT_TYPE_P(value)) {
-    snprintf(number_buffer, 64, "%g", NUM2DBL(value));
+    double number = NUM2DBL(value);
+
+    if (isnan(number)) {
+      snprintf(number_buffer, 64, ".nan");
+    } else if (isinf(number)) {
+      snprintf(number_buffer, 64, "%s", number < 0 ? "-.inf" : ".inf");
+    } else {
+      VALUE text = rb_obj_as_string(value);
+      snprintf(number_buffer, 64, "%s", RSTRING_PTR(text));
+    }
+ 
     result.text = number_buffer;
     result.type = YERBA_VALUE_TYPE_FLOAT;
   } else {

@@ -20,11 +20,8 @@ module Yerba
         pairs = value.map { |key, value| "#{key}: #{to_yaml_value(value)}" }
 
         "{#{pairs.join(", ")}}"
-      when true then "true"
-      when false then "false"
-      when nil then "null"
-      when String then Yerba.quote_scalar(value, "flow")
-      else value.to_s
+      else
+        to_scalar_value(value, style: "flow")
       end
     end
 
@@ -63,13 +60,24 @@ module Yerba
       end
     end
 
-    def self.to_scalar_value(value)
+    def self.to_scalar_value(value, style: nil)
       case value
       when true then "true"
       when false then "false"
       when nil then "null"
-      when String then Yerba.quote_scalar(value)
+      when String then Yerba.quote_scalar(value, style)
+      when Float then translate_float(value)
       else value.to_s
+      end
+    end
+
+    def self.translate_float(value)
+      if value.nan?
+        ".nan"
+      elsif value.infinite?
+        value < 0 ? "-.inf" : ".inf"
+      else
+        value.to_s
       end
     end
 

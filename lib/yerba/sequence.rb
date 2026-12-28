@@ -64,7 +64,7 @@ module Yerba
           document.insert_object(@selector, item)
         when Scalar
           document.insert(@selector, item.to_yaml, plain: true)
-        when Integer, Float
+        when Integer, Float, true, false, nil
           document.insert(@selector, Formatting.to_scalar_value(item), plain: true)
         else
           document.insert(@selector, item.to_s, style: detect_quote_style)

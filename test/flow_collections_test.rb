@@ -103,6 +103,42 @@ class FlowCollectionsTest < Minitest::Spec
     assert_equal "venue: {city: Berlin}\n", document.to_s
   end
 
+  {
+    "<<" => ->(sequence) { sequence << "c" },
+    "<< with a hash" => ->(sequence) { sequence << { "a" => 1 } },
+    "concat" => lambda { |sequence|
+      items = ["c", "d"]
+      sequence.concat(items)
+    },
+  }.each do |name, writer|
+    { "tags: [a, b]\n" => "tags", "- [a, b]\n" => "[0]", "[a, b]\n" => "" }.each do |source, selector|
+      test "#{name} on the occupied flow sequence at #{selector.inspect} in #{source.inspect} is refused" do
+        document = Yerba::Document.parse(source)
+        sequence = selector.empty? ? document.root : document[selector]
+
+        error = assert_raises(Yerba::Error) { writer.call(sequence) }
+
+        assert_includes error.message, "flow collections are not writable"
+        assert_equal source, document.to_s
+      end
+    end
+  end
+
+  test "<< on an empty flow sequence still converts it to block style" do
+    document = Yerba::Document.parse("tags: []\n")
+    document["tags"] << "ruby"
+
+    assert_equal "tags:\n  - ruby\n", document.to_s
+  end
+
+  test "inserting an existing key holding a scalar still names the key" do
+    document = Yerba::Document.parse("name: x\n")
+
+    error = assert_raises(Yerba::Error) { document.insert("name", "y") }
+
+    assert_includes error.message, "key 'name' already exists"
+  end
+
   test "adding a key to an empty flow map still converts it to block style" do
     document = Yerba::Document.parse("metadata: {}\n")
 

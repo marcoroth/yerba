@@ -709,10 +709,12 @@ struct TypedValue {
   const char *text;
   size_t length;
   YerbaValueType type;
+  VALUE owner;
 };
 
 static struct TypedValue ruby_to_typed_value(VALUE value, char *number_buffer) {
   struct TypedValue result;
+  result.owner = Qnil;
 
   if (value == Qnil) {
     result.text = "null";
@@ -723,6 +725,10 @@ static struct TypedValue ruby_to_typed_value(VALUE value, char *number_buffer) {
   } else if (value == Qfalse) {
     result.text = "false";
     result.type = YERBA_VALUE_TYPE_BOOLEAN;
+  } else if (RB_TYPE_P(value, T_BIGNUM)) {
+    result.owner = rb_big2str(value, 10);
+    result.text = StringValueCStr(result.owner);
+    result.type = YERBA_VALUE_TYPE_INTEGER;
   } else if (RB_INTEGER_TYPE_P(value)) {
     snprintf(number_buffer, 64, "%ld", NUM2LONG(value));
     result.text = number_buffer;
@@ -788,6 +794,7 @@ static VALUE document_set(int argc, VALUE *argv, VALUE self) {
   }
 
   YerbaResult result = yerba_document_set(document, StringValueCStr(selector), typed_value.text, typed_value.length, typed_value.type, plain, all);
+  RB_GC_GUARD(typed_value.owner);
   check_result(result);
 
   return self;
@@ -829,6 +836,7 @@ static VALUE document_insert(int argc, VALUE *argv, VALUE self) {
   YerbaResult result =
       yerba_document_insert(document, StringValueCStr(selector), typed_value.text, typed_value.length, typed_value.type, plain, style,
                             before, after, at);
+  RB_GC_GUARD(typed_value.owner);
   check_result(result);
 
   return self;
@@ -854,7 +862,7 @@ static VALUE document_insert_object(int argc, VALUE *argv, VALUE self) {
   }
 
   struct Document *document = get_document(self);
-  VALUE json_string = rb_funcall(rb_path2class("JSON"), rb_intern("generate"), 1, object);
+  VALUE json_string = rb_funcall(rb_path2class("Yerba::Formatting"), rb_intern("to_json_text"), 1, object);
 
   YerbaResult result = yerba_document_insert_object(document, StringValueCStr(selector), StringValueCStr(json_string), before, after, at);
   check_result(result);
@@ -864,7 +872,7 @@ static VALUE document_insert_object(int argc, VALUE *argv, VALUE self) {
 /* document.insert_objects(selector, array) */
 static VALUE document_insert_objects(VALUE self, VALUE selector, VALUE array) {
   struct Document *document = get_document(self);
-  VALUE json_string = rb_funcall(rb_path2class("JSON"), rb_intern("generate"), 1, array);
+  VALUE json_string = rb_funcall(rb_path2class("Yerba::Formatting"), rb_intern("to_json_text"), 1, array);
 
   YerbaResult result = yerba_document_insert_objects(document, StringValueCStr(selector), StringValueCStr(json_string));
   check_result(result);

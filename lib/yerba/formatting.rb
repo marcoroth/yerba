@@ -75,7 +75,7 @@ module Yerba
       if value.nan?
         ".nan"
       elsif value.infinite?
-        value < 0 ? "-.inf" : ".inf"
+        value.negative? ? "-.inf" : ".inf"
       else
         value.to_s
       end

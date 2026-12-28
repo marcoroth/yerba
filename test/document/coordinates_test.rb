@@ -3,11 +3,11 @@
 require "test_helper"
 
 class DocumentCoordinatesTest < Minitest::Spec
-  LOCATION = <<~YAML
+  LOCATION = <<~YAML.freeze
     ---
     coordinates:
       latitude: 52.5200066
-      longitude: 13.404954 
+      longitude: 13.404954#{" "}
   YAML
 
   test "updating nested coordinates shortens them" do
@@ -16,10 +16,10 @@ class DocumentCoordinatesTest < Minitest::Spec
     document["coordinates.longitude"] = "-9.1393366".to_f
 
     assert_equal <<~YAML, document.to_s
-    ---
-    coordinates:
-      latitude: 38.7200024
-      longitude: -9.1393366 
+      ---
+      coordinates:
+        latitude: 38.7200024
+        longitude: -9.1393366#{" "}
     YAML
   end
 
@@ -28,10 +28,10 @@ class DocumentCoordinatesTest < Minitest::Spec
     document["coordinates"] = { latitude: "38.7200024".to_f, longitude: "-9.1393366".to_f }
 
     assert_equal <<~YAML, document.to_s
-    ---
-    coordinates:
-      latitude: 38.7200024
-      longitude: -9.1393366 
+      ---
+      coordinates:
+        latitude: 38.7200024
+        longitude: -9.1393366#{" "}
     YAML
   end
 
@@ -41,10 +41,10 @@ class DocumentCoordinatesTest < Minitest::Spec
     document["coordinates.longitude"] = Float::NAN
 
     assert_equal <<~YAML, document.to_s
-    ---
-    coordinates:
-      latitude: .nan
-      longitude: .nan 
+      ---
+      coordinates:
+        latitude: .nan
+        longitude: .nan#{" "}
     YAML
   end
 
@@ -53,10 +53,10 @@ class DocumentCoordinatesTest < Minitest::Spec
     document["coordinates"] = { latitude: Float::INFINITY, longitude: -Float::INFINITY }
 
     assert_equal <<~YAML, document.to_s
-    ---
-    coordinates:
-      latitude: .inf
-      longitude: -.inf 
+      ---
+      coordinates:
+        latitude: .inf
+        longitude: -.inf#{" "}
     YAML
   end
 
@@ -65,10 +65,10 @@ class DocumentCoordinatesTest < Minitest::Spec
     document["coordinates"] = { latitude: Float::NAN, longitude: Float::NAN }
 
     assert_equal <<~YAML, document.to_s
-    ---
-    coordinates:
-      latitude: .nan
-      longitude: .nan 
+      ---
+      coordinates:
+        latitude: .nan
+        longitude: .nan#{" "}
     YAML
   end
 
@@ -78,10 +78,10 @@ class DocumentCoordinatesTest < Minitest::Spec
     document["coordinates.longitude"] = -Float::INFINITY
 
     assert_equal <<~YAML, document.to_s
-    ---
-    coordinates:
-      latitude: .inf
-      longitude: -.inf 
+      ---
+      coordinates:
+        latitude: .inf
+        longitude: -.inf#{" "}
     YAML
   end
 end

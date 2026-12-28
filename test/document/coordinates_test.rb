@@ -84,4 +84,43 @@ class DocumentCoordinatesTest < Minitest::Spec
         longitude: -.inf#{" "}
     YAML
   end
+
+  test "set keeps full float precision" do
+    document = Yerba::Document.parse(LOCATION)
+    document.set("coordinates.latitude", "38.7200024".to_f)
+    document.set("coordinates.longitude", "-9.1393366".to_f)
+
+    assert_equal <<~YAML, document.to_s
+      ---
+      coordinates:
+        latitude: 38.7200024
+        longitude: -9.1393366#{" "}
+    YAML
+  end
+
+  test "set writes .nan for NaN" do
+    document = Yerba::Document.parse(LOCATION)
+    document.set("coordinates.latitude", Float::NAN)
+    document.set("coordinates.longitude", Float::NAN)
+
+    assert_equal <<~YAML, document.to_s
+      ---
+      coordinates:
+        latitude: .nan
+        longitude: .nan#{" "}
+    YAML
+  end
+
+  test "set writes .inf and -.inf for Infinity" do
+    document = Yerba::Document.parse(LOCATION)
+    document.set("coordinates.latitude", Float::INFINITY)
+    document.set("coordinates.longitude", -Float::INFINITY)
+
+    assert_equal <<~YAML, document.to_s
+      ---
+      coordinates:
+        latitude: .inf
+        longitude: -.inf#{" "}
+    YAML
+  end
 end

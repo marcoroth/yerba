@@ -60,6 +60,7 @@ module Yerba
     def to_yaml
       case value
       when nil then "null"
+      when Float then Formatting.translate_float(value)
       when String then Formatting.quote(value, quote_style)
       else value.to_s
       end

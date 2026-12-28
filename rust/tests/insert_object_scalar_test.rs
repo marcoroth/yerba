@@ -39,3 +39,18 @@ fn a_multiline_string_cannot_be_single_quoted() {
 
   assert_eq!(yaml, "desc: \"line one\\nline two\"");
 }
+
+#[test]
+fn test_float_exponents_keep_a_decimal_point_and_sign() {
+  for (float, expected) in [
+    (1e20, "1.0e+20"),
+    (1e-7, "1.0e-7"),
+    (1.5e300, "1.5e+300"),
+    (46.948093, "46.948093"),
+    (1.0, "1.0"),
+  ] {
+    let yaml = json_to_yaml_text(&serde_json::json!(float), &QuoteStyle::Plain, 0);
+
+    assert_eq!(yaml, expected);
+  }
+}

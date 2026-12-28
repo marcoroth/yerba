@@ -1,6 +1,7 @@
 use rowan::ast::AstNode;
+use yaml_parser::{SyntaxKind, SyntaxNode};
 
-use crate::document::{extract_scalar_text, navigate_from_node, Document};
+use crate::document::{extract_scalar_text, navigate_from_node, node_to_yaml_value, Document};
 use crate::error::YerbaError;
 use crate::syntax::{find_block_sequence, line_at};
 
@@ -8,6 +9,35 @@ use crate::syntax::{find_block_sequence, line_at};
 pub struct DuplicateInfo {
   pub value: String,
   pub line: usize,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Label {
+  Scalar(String),
+  Collection(String),
+}
+
+impl Label {
+  fn of(node: &SyntaxNode) -> Option<Self> {
+    let is_collection = node.descendants().any(|descendant| {
+      matches!(
+        descendant.kind(),
+        SyntaxKind::BLOCK_MAP | SyntaxKind::BLOCK_SEQ | SyntaxKind::FLOW_MAP | SyntaxKind::FLOW_SEQ
+      )
+    });
+
+    if is_collection {
+      return Some(Label::Collection(crate::json::yaml_to_json_string_allowing_nan(&node_to_yaml_value(node))));
+    }
+
+    extract_scalar_text(node).map(Label::Scalar)
+  }
+
+  fn text(&self) -> &str {
+    match self {
+      Label::Scalar(text) | Label::Collection(text) => text,
+    }
+  }
 }
 
 impl Document {
@@ -32,19 +62,19 @@ impl Document {
 
     let by_is_scalar = by == ".";
 
-    let labels: Vec<(Option<String>, usize)> = entries
+    let labels: Vec<(Option<Label>, usize)> = entries
       .iter()
       .map(|entry| {
         let offset: usize = entry.syntax().text_range().start().into();
         let line = line_at(&source, offset);
 
         let value = if by_is_scalar {
-          Some(entry.flow().and_then(|flow| extract_scalar_text(flow.syntax())).unwrap_or_default())
+          Some(Label::of(entry.syntax()).unwrap_or(Label::Scalar(String::new())))
         } else {
           let field = by.strip_prefix('.').unwrap_or(by);
           let nodes = navigate_from_node(entry.syntax(), field);
 
-          nodes.first().and_then(extract_scalar_text)
+          nodes.first().and_then(Label::of)
         };
 
         (value, line)
@@ -61,14 +91,14 @@ impl Document {
         Some(value) => value,
       };
 
-      if allow_blank_duplicates && label.is_empty() {
+      if allow_blank_duplicates && label.text().is_empty() {
         continue;
       }
 
       if !seen.insert(label.clone()) {
         duplicate_indices.push(index);
         duplicates.push(DuplicateInfo {
-          value: label.clone(),
+          value: label.text().to_string(),
           line: *line,
         });
       }

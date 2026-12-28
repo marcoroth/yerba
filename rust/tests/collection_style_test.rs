@@ -435,3 +435,38 @@ fn test_enforce_styles_partial_only_collection() {
     "}
   );
 }
+
+fn enforce_all_styles(yaml: &str, sequence_indent: &str) -> String {
+  let mut document = parse(yaml);
+
+  document
+    .enforce_styles(&yerba::StyleEnforcement {
+      collection_style: Some("block".to_string()),
+      sequence_indent: Some(sequence_indent.to_string()),
+      key_style: Some(yerba::KeyStyle::Plain),
+      value_style: Some(yerba::QuoteStyle::Double),
+    })
+    .unwrap();
+
+  document.to_string()
+}
+
+#[test]
+fn test_enforce_styles_reindents_and_quotes_the_same_sequence() {
+  assert_eq!(
+    enforce_all_styles("tags:\n- ruby\n- rails\nname: x\n", "indented"),
+    "tags:\n  - \"ruby\"\n  - \"rails\"\nname: \"x\"\n"
+  );
+  assert_eq!(
+    enforce_all_styles("talks:\n  - 'title': One\n    id: a\n  - 'title': Two\n    id: b\n", "compact"),
+    "talks:\n- title: \"One\"\n  id: \"a\"\n- title: \"Two\"\n  id: \"b\"\n"
+  );
+}
+
+#[test]
+fn test_enforce_styles_keeps_flow_collections_inside_sequences() {
+  assert_eq!(
+    enforce_all_styles("a:\n- [1, x]\n- [y]\nb: 1\n", "indented"),
+    "a:\n  - [1, \"x\"]\n  - [\"y\"]\nb: 1\n"
+  );
+}

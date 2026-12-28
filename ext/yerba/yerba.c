@@ -688,6 +688,21 @@ static VALUE document_find(int argc, VALUE *argv, VALUE self) {
   return rb_funcall(rb_path2class("JSON"), rb_intern("parse"), 1, json_string);
 }
 
+static void write_float(VALUE value, char *buffer, size_t size) {
+  double number = NUM2DBL(value);
+
+  if (isnan(number)) {
+    snprintf(buffer, size, ".nan");
+  } else if (isinf(number)) {
+    snprintf(buffer, size, "%s", number < 0 ? "-.inf" : ".inf");
+  } else {
+    VALUE text = rb_obj_as_string(value);
+
+    snprintf(buffer, size, "%s", StringValueCStr(text));
+    RB_GC_GUARD(text);
+  }
+}
+
 /* Convert a Ruby VALUE to a C string + YerbaValueType pair.
    The caller must provide a number_buffer of at least 64 bytes. */
 struct TypedValue {
@@ -713,17 +728,7 @@ static struct TypedValue ruby_to_typed_value(VALUE value, char *number_buffer) {
     result.text = number_buffer;
     result.type = YERBA_VALUE_TYPE_INTEGER;
   } else if (RB_FLOAT_TYPE_P(value)) {
-    double number = NUM2DBL(value);
-
-    if (isnan(number)) {
-      snprintf(number_buffer, 64, ".nan");
-    } else if (isinf(number)) {
-      snprintf(number_buffer, 64, "%s", number < 0 ? "-.inf" : ".inf");
-    } else {
-      VALUE text = rb_obj_as_string(value);
-      snprintf(number_buffer, 64, "%s", RSTRING_PTR(text));
-    }
- 
+    write_float(value, number_buffer, 64);
     result.text = number_buffer;
     result.type = YERBA_VALUE_TYPE_FLOAT;
   } else {

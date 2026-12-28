@@ -10,7 +10,7 @@ class DocumentCoordinatesTest < Minitest::Spec
       longitude: 13.404954#{" "}
   YAML
 
-  test "updating nested coordinates shortens them" do
+  test "[] on nested coordinates keeps full float precision" do
     document = Yerba::Document.parse(LOCATION)
     document["coordinates.latitude"] = "38.7200024".to_f
     document["coordinates.longitude"] = "-9.1393366".to_f
@@ -23,7 +23,7 @@ class DocumentCoordinatesTest < Minitest::Spec
     YAML
   end
 
-  test "setting nested coordinates from a hash keeps them" do
+  test "[]= with a hash keeps full float precision" do
     document = Yerba::Document.parse(LOCATION)
     document["coordinates"] = { latitude: "38.7200024".to_f, longitude: "-9.1393366".to_f }
 
@@ -35,7 +35,7 @@ class DocumentCoordinatesTest < Minitest::Spec
     YAML
   end
 
-  test "setting nested coordinates to NAN writes .nan" do
+  test "[]= with NaN writes .nan" do
     document = Yerba::Document.parse(LOCATION)
     document["coordinates.latitude"] = Float::NAN
     document["coordinates.longitude"] = Float::NAN
@@ -48,7 +48,7 @@ class DocumentCoordinatesTest < Minitest::Spec
     YAML
   end
 
-  test "setting infinite coordinates from a hash" do
+  test "[]= with a hash writes .inf and -.inf for Infinity" do
     document = Yerba::Document.parse(LOCATION)
     document["coordinates"] = { latitude: Float::INFINITY, longitude: -Float::INFINITY }
 
@@ -60,7 +60,7 @@ class DocumentCoordinatesTest < Minitest::Spec
     YAML
   end
 
-  test "setting NaN coordinates from a hash writes .nan" do
+  test "[]= with a hash writes .nan for NaN" do
     document = Yerba::Document.parse(LOCATION)
     document["coordinates"] = { latitude: Float::NAN, longitude: Float::NAN }
 
@@ -72,7 +72,7 @@ class DocumentCoordinatesTest < Minitest::Spec
     YAML
   end
 
-  test "setting nested coordinates to Infinity writes .inf and -.inf" do
+  test "[]= with Infinity writes .inf and -.inf" do
     document = Yerba::Document.parse(LOCATION)
     document["coordinates.latitude"] = Float::INFINITY
     document["coordinates.longitude"] = -Float::INFINITY
@@ -85,7 +85,7 @@ class DocumentCoordinatesTest < Minitest::Spec
     YAML
   end
 
-  test "set keeps full float precision" do
+  test "set on nested coordinates keeps full float precision" do
     document = Yerba::Document.parse(LOCATION)
     document.set("coordinates.latitude", "38.7200024".to_f)
     document.set("coordinates.longitude", "-9.1393366".to_f)
@@ -98,7 +98,7 @@ class DocumentCoordinatesTest < Minitest::Spec
     YAML
   end
 
-  test "set writes .nan for NaN" do
+  test "set with NaN writes .nan" do
     document = Yerba::Document.parse(LOCATION)
     document.set("coordinates.latitude", Float::NAN)
     document.set("coordinates.longitude", Float::NAN)
@@ -111,7 +111,7 @@ class DocumentCoordinatesTest < Minitest::Spec
     YAML
   end
 
-  test "set writes .inf and -.inf for Infinity" do
+  test "set with Infinity writes .inf and -.inf" do
     document = Yerba::Document.parse(LOCATION)
     document.set("coordinates.latitude", Float::INFINITY)
     document.set("coordinates.longitude", -Float::INFINITY)

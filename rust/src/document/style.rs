@@ -42,7 +42,6 @@ impl Document {
               _ => {}
             }
 
-            // The conversion replaces everything after the key, so the collection has to be the key's whole value.
             let entry_node = node
               .ancestors()
               .find(|ancestor| matches!(ancestor.kind(), SyntaxKind::BLOCK_MAP_ENTRY | SyntaxKind::BLOCK_MAP_KEY | SyntaxKind::BLOCK_SEQ))
@@ -144,7 +143,6 @@ impl Document {
 
     self.apply_edits(edits)?;
 
-    // Re-indenting replaces whole sequences, including the scalars edited above, so it needs its own pass.
     match enforcement.sequence_indent.as_deref() {
       Some(style @ ("indented" | "compact")) => self.apply_edits(self.sequence_indent_edits(style)),
       _ => Ok(()),

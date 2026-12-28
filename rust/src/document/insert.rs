@@ -628,13 +628,17 @@ impl Document {
       let item_indent = format!("{}  ", indent);
       let lines: Vec<&str> = value.split('\n').collect();
 
-      let min_indent = lines
-        .iter()
-        .skip(1)
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start().len())
-        .min()
-        .unwrap_or(0);
+      let min_indent = if is_indented_from_first_line(value) {
+        0
+      } else {
+        lines
+          .iter()
+          .skip(1)
+          .filter(|line| !line.trim().is_empty())
+          .map(|line| line.len() - line.trim_start().len())
+          .min()
+          .unwrap_or(0)
+      };
 
       let indented: Vec<String> = lines
         .iter()
@@ -656,6 +660,13 @@ impl Document {
       format!("- {}", value)
     }
   }
+}
+
+fn is_indented_from_first_line(value: &str) -> bool {
+  let first_line = value.lines().next().unwrap_or_default().trim_end();
+  let is_scalar_item = first_line.starts_with("- ") && !first_line.ends_with(':');
+
+  !is_scalar_item && yaml_parser::parse(value).is_ok()
 }
 
 fn is_block_collection(value: &str) -> bool {

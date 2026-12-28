@@ -60,6 +60,8 @@ impl Document {
     let quote_style = self.detect_sequence_quote_style(selector);
     let current_node = self.navigate(selector)?;
 
+    Self::refuse_flow_sequence(&current_node, selector)?;
+
     let sequence = find_block_sequence(&current_node).ok_or_else(|| YerbaError::NotASequence(selector.to_string()))?;
 
     let entries: Vec<_> = sequence.entries().collect();
@@ -126,6 +128,10 @@ impl Document {
         || matches!(self.get_value(selector).as_ref(), Some(yaml_serde::Value::Sequence(sequence)) if sequence.is_empty())
       {
         return self.insert_sequence_item(selector, value, position);
+      }
+
+      if !crate::selector::Selector::parse(selector).has_wildcard() {
+        Self::refuse_flow_sequence(&current_node, selector)?;
       }
     }
 
@@ -227,6 +233,13 @@ impl Document {
     }
 
     self.insert_map_key(parent_selector, key, value, position, fragment)
+  }
+
+  fn refuse_flow_sequence(node: &SyntaxNode, selector: &str) -> Result<(), YerbaError> {
+    match find_flow_sequence(node) {
+      Some(sequence) if !flow_sequence_entries(&sequence).is_empty() => Err(YerbaError::FlowCollectionNotWritable(selector.to_string())),
+      _ => Ok(()),
+    }
   }
 
   fn insert_sequence_item(&mut self, selector: &str, value: &str, position: InsertPosition) -> Result<(), YerbaError> {

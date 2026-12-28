@@ -2,9 +2,18 @@ use serde_json::Value;
 
 use crate::QuoteStyle;
 
+const LITERAL_KEY: &str = "$yerba::private::Literal";
+
+fn literal(value: &Value) -> Option<&str> {
+  match value {
+    Value::Object(map) if map.len() == 1 => map.get(LITERAL_KEY)?.as_str(),
+    _ => None,
+  }
+}
+
 pub fn json_to_yaml_text(value: &Value, quote_style: &QuoteStyle, indent: usize) -> String {
   match value {
-    Value::Object(map) => {
+    Value::Object(map) if literal(value).is_none() => {
       let prefix = " ".repeat(indent);
 
       map
@@ -16,7 +25,7 @@ pub fn json_to_yaml_text(value: &Value, quote_style: &QuoteStyle, indent: usize)
             let items: Vec<String> = arr
               .iter()
               .map(|item| match item {
-                Value::Object(_) => {
+                Value::Object(_) if literal(item).is_none() => {
                   let inner = json_to_yaml_text(item, quote_style, indent + 4);
                   format!("{}  - {}", prefix, inner.trim_start())
                 }
@@ -30,7 +39,7 @@ pub fn json_to_yaml_text(value: &Value, quote_style: &QuoteStyle, indent: usize)
 
           Value::Object(inner_map) if inner_map.is_empty() => format!("{}{}: {{}}", prefix, k),
 
-          Value::Object(_) => {
+          Value::Object(_) if literal(v).is_none() => {
             let inner = json_to_yaml_text(v, quote_style, indent + 2);
             format!("{}{}:\n{}", prefix, k, inner)
           }
@@ -47,7 +56,7 @@ pub fn json_to_yaml_text(value: &Value, quote_style: &QuoteStyle, indent: usize)
       array
         .iter()
         .map(|item| match item {
-          Value::Object(_) => {
+          Value::Object(_) if literal(item).is_none() => {
             let inner = json_to_yaml_text(item, quote_style, indent + 2);
             format!("{}- {}", prefix, inner.trim_start())
           }
@@ -190,6 +199,6 @@ fn format_yaml_scalar(value: &Value, quote_style: &QuoteStyle) -> String {
       format!("[{}]", items.join(", "))
     }
 
-    Value::Object(_) => format!("{:?}", value),
+    Value::Object(_) => literal(value).map_or_else(|| format!("{:?}", value), str::to_string),
   }
 }

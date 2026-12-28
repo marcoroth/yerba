@@ -54,3 +54,16 @@ fn test_float_exponents_keep_a_decimal_point_and_sign() {
     assert_eq!(yaml, expected);
   }
 }
+
+#[test]
+fn test_literals_are_written_as_they_are() {
+  let literal = |text: &str| serde_json::json!({ "$yerba::private::Literal": text });
+  let value = serde_json::json!({ "a": literal(".inf"), "b": [literal(".nan"), 1], "c": { "d": literal("1180591620717411303424") } });
+
+  assert_eq!(json_to_yaml_text(&literal("-.inf"), &QuoteStyle::Double, 0), "-.inf");
+  assert_eq!(json_to_yaml_text(&serde_json::json!([literal(".inf")]), &QuoteStyle::Double, 0), "- .inf");
+  assert_eq!(
+    json_to_yaml_text(&value, &QuoteStyle::Double, 0),
+    "a: .inf\nb:\n  - .nan\n  - 1\nc:\n  d: 1180591620717411303424"
+  );
+}

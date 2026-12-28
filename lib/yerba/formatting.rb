@@ -1,7 +1,30 @@
 # frozen_string_literal: true
 
+require "json"
+
 module Yerba
   module Formatting
+    LITERAL_KEY = "$yerba::private::Literal"
+    JSON_INTEGERS = (-(2**63)..((2**64) - 1))
+
+    private_constant :LITERAL_KEY, :JSON_INTEGERS
+
+    def self.to_json_text(value)
+      JSON.generate(wrap_literals(value))
+    end
+
+    def self.wrap_literals(value)
+      case value
+      when Hash then value.transform_values { |child| wrap_literals(child) }
+      when Array then value.map { |child| wrap_literals(child) }
+      when Float then value.finite? ? value : { LITERAL_KEY => translate_float(value) }
+      when Integer then JSON_INTEGERS.cover?(value) ? value : { LITERAL_KEY => value.to_s }
+      else value
+      end
+    end
+
+    private_class_method :wrap_literals
+
     def self.quote(value, style)
       Yerba.quote_scalar(value.to_s, style)
     end

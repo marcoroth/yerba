@@ -70,7 +70,7 @@ pub fn yaml_value_to_flow_text(value: &yaml_serde::Value) -> String {
   match value {
     yaml_serde::Value::Null => "null".to_string(),
     yaml_serde::Value::Bool(boolean) => boolean.to_string(),
-    yaml_serde::Value::Number(number) => number.to_string(),
+    yaml_serde::Value::Number(number) => format_number(&number.to_string()),
 
     yaml_serde::Value::String(string) => {
       if crate::syntax::needs_quoting_in_flow(string) {
@@ -156,11 +156,22 @@ fn format_key(key: &str, is_plain_safe: fn(&str) -> bool) -> String {
   }
 }
 
+fn format_number(number: &str) -> String {
+  let Some((mantissa, exponent)) = number.split_once('e') else {
+    return number.to_string();
+  };
+
+  let point = if mantissa.contains('.') { "" } else { ".0" };
+  let sign = if exponent.starts_with(['+', '-']) { "" } else { "+" };
+
+  format!("{mantissa}{point}e{sign}{exponent}")
+}
+
 fn format_yaml_scalar(value: &Value, quote_style: &QuoteStyle) -> String {
   match value {
     Value::Null => "null".to_string(),
     Value::Bool(boolean) => boolean.to_string(),
-    Value::Number(number) => number.to_string(),
+    Value::Number(number) => format_number(&number.to_string()),
     Value::String(string) => match quote_style {
       QuoteStyle::Single if crate::syntax::is_single_quotable(string) => {
         let escaped = string.replace('\'', "''");

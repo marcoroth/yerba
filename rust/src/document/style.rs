@@ -21,8 +21,6 @@ impl Document {
     let mut converted_ranges: Vec<TextRange> = Vec::new();
 
     let want_block_collections = enforcement.collection_style.as_deref() == Some("block");
-    let want_indented = enforcement.sequence_indent.as_deref() == Some("indented");
-    let want_compact = enforcement.sequence_indent.as_deref() == Some("compact");
 
     for element in self.root.descendants_with_tokens() {
       match element {
@@ -44,7 +42,10 @@ impl Document {
               _ => {}
             }
 
-            let entry_node = node.ancestors().find(|ancestor| ancestor.kind() == SyntaxKind::BLOCK_MAP_ENTRY);
+            let entry_node = node
+              .ancestors()
+              .find(|ancestor| matches!(ancestor.kind(), SyntaxKind::BLOCK_MAP_ENTRY | SyntaxKind::BLOCK_MAP_KEY | SyntaxKind::BLOCK_SEQ))
+              .filter(|ancestor| ancestor.kind() == SyntaxKind::BLOCK_MAP_ENTRY);
 
             if let Some(ref entry) = entry_node {
               let entry_start: usize = entry.text_range().start().into();
@@ -57,72 +58,6 @@ impl Document {
                 converted_ranges.push(node.text_range());
                 edits.push((replace_range, format!("\n{}", block_text)));
               }
-            }
-          }
-
-          if (want_indented || want_compact) && BlockSeq::can_cast(node.kind()) {
-            if node.ancestors().skip(1).any(|ancestor| BlockSeq::can_cast(ancestor.kind())) {
-              continue;
-            }
-
-            let parent_entry = match node.ancestors().find(|ancestor| ancestor.kind() == SyntaxKind::BLOCK_MAP_ENTRY) {
-              Some(entry) => entry,
-              None => continue,
-            };
-
-            let sequence = match BlockSeq::cast(node.clone()) {
-              Some(sequence) => sequence,
-              None => continue,
-            };
-
-            let first_entry = match sequence.entries().next() {
-              Some(entry) => entry,
-              None => continue,
-            };
-
-            let entry_start: usize = parent_entry.text_range().start().into();
-            let key_indent_length = column_at(&source, entry_start);
-            let entry_indent_length = preceding_whitespace_indent(first_entry.syntax()).len();
-            let is_indented = entry_indent_length > key_indent_length;
-            let needs_change = (want_indented && !is_indented) || (want_compact && is_indented);
-
-            if needs_change {
-              let target_style = enforcement.sequence_indent.as_deref().unwrap();
-
-              let indent_diff: i32 = match target_style {
-                "indented" => (key_indent_length as i32 + 2) - entry_indent_length as i32,
-                "compact" => key_indent_length as i32 - entry_indent_length as i32,
-                _ => continue,
-              };
-
-              if indent_diff == 0 {
-                continue;
-              }
-
-              let sequence_range = node.text_range();
-              let sequence_start: usize = sequence_range.start().into();
-              let sequence_end: usize = sequence_range.end().into();
-
-              let line_start_of_first_entry = line_start_at(&source, sequence_start);
-              let full_text = &source[line_start_of_first_entry..sequence_end];
-
-              let reindented: String = full_text
-                .lines()
-                .map(|line| {
-                  if line.trim().is_empty() {
-                    String::new()
-                  } else {
-                    let current_line_indent = line.len() - line.trim_start().len();
-                    let new_indent = (current_line_indent as i32 + indent_diff).max(0) as usize;
-                    format!("{}{}", " ".repeat(new_indent), line.trim_start())
-                  }
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-
-              let replace_range = TextRange::new(rowan::TextSize::from(line_start_of_first_entry as u32), sequence_range.end());
-
-              edits.push((replace_range, reindented));
             }
           }
         }
@@ -206,7 +141,64 @@ impl Document {
       }
     }
 
-    self.apply_edits(edits)
+    self.apply_edits(edits)?;
+
+    match enforcement.sequence_indent.as_deref() {
+      Some(style @ ("indented" | "compact")) => self.apply_edits(self.sequence_indent_edits(style)),
+      _ => Ok(()),
+    }
+  }
+
+  fn sequence_indent_edits(&self, style: &str) -> Vec<(TextRange, String)> {
+    let source = self.source_text();
+    let mut edits: Vec<(TextRange, String)> = Vec::new();
+
+    for node in self.root.descendants() {
+      let Some(sequence) = BlockSeq::cast(node.clone()) else { continue };
+
+      if node.ancestors().skip(1).any(|ancestor| BlockSeq::can_cast(ancestor.kind())) {
+        continue;
+      }
+
+      let Some(parent_entry) = node.ancestors().find(|ancestor| ancestor.kind() == SyntaxKind::BLOCK_MAP_ENTRY) else {
+        continue;
+      };
+
+      let Some(first_entry) = sequence.entries().next() else { continue };
+
+      let key_indent = column_at(&source, parent_entry.text_range().start().into());
+      let entry_indent = preceding_whitespace_indent(first_entry.syntax()).len();
+      let is_indented = entry_indent > key_indent;
+
+      let target_indent = match style {
+        "indented" if !is_indented => key_indent + 2,
+        "compact" if is_indented => key_indent,
+        _ => continue,
+      };
+
+      let indent_diff = target_indent as i32 - entry_indent as i32;
+      let sequence_range = node.text_range();
+      let line_start = line_start_at(&source, sequence_range.start().into());
+
+      let reindented: String = source[line_start..usize::from(sequence_range.end())]
+        .lines()
+        .map(|line| {
+          if line.trim().is_empty() {
+            String::new()
+          } else {
+            let current_indent = line.len() - line.trim_start().len();
+            let new_indent = (current_indent as i32 + indent_diff).max(0) as usize;
+
+            format!("{}{}", " ".repeat(new_indent), line.trim_start())
+          }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+      edits.push((TextRange::new(rowan::TextSize::from(line_start as u32), sequence_range.end()), reindented));
+    }
+
+    edits
   }
 
   pub fn enforce_collection_style(&mut self, style: &str, selector: Option<&str>) -> Result<(), YerbaError> {

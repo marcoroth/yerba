@@ -336,3 +336,61 @@ fn test_unique_scalar_array_with_blanks_allow() {
     "#}
   );
 }
+
+#[test]
+fn test_unique_block_scalar_items() {
+  let mut document = parse("- |\n  a\n- |\n  b\n- c\n- |\n  a\n");
+
+  let duplicates = document.unique("", ".", true).unwrap();
+
+  assert_eq!(values(&duplicates), vec!["a\n"]);
+  assert_eq!(document.to_string(), "- |\n  a\n- |\n  b\n- c\n");
+}
+
+#[test]
+fn test_unique_only_treats_identical_collections_as_duplicates() {
+  let mut document = parse(indoc! {"
+    - name: A
+      id: 1
+    - name: A
+      id: 2
+    - [x, y]
+    - [x, z]
+    - name: A
+      id: 1
+    - x
+  "});
+
+  let duplicates = document.unique("", ".", true).unwrap();
+
+  assert_eq!(duplicates.len(), 1);
+  assert_eq!(duplicates[0].line, 7);
+  assert_eq!(
+    document.to_string(),
+    indoc! {"
+      - name: A
+        id: 1
+      - name: A
+        id: 2
+      - [x, y]
+      - [x, z]
+      - x
+    "}
+  );
+}
+
+#[test]
+fn test_unique_by_collection_field_compares_the_whole_value() {
+  let mut document = parse(indoc! {"
+    - tags: [a, b]
+    - tags: [a, c]
+    - tags:
+        - a
+        - b
+  "});
+
+  let duplicates = document.unique("", ".tags", true).unwrap();
+
+  assert_eq!(duplicates.len(), 1);
+  assert_eq!(document.to_string(), "- tags: [a, b]\n- tags: [a, c]\n");
+}

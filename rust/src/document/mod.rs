@@ -552,6 +552,13 @@ impl Document {
 
     edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start()));
 
+    if let Some(overlap) = edits.windows(2).find(|pair| pair[1].0.end() > pair[0].0.start()) {
+      return Err(YerbaError::ParseError(format!(
+        "conflicting edits at line {}",
+        self.line_index().line_at(overlap[0].0.start().into())
+      )));
+    }
+
     let mut new_source = self.source_text();
 
     for (range, replacement) in edits {

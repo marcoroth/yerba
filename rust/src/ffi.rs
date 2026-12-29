@@ -8,8 +8,10 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
 use crate::syntax::{detect_yaml_type, resolve_plain_scalar, PlainScalar, YerbaValueType};
@@ -184,68 +186,184 @@ impl YerbaGetResult {
   }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn yerba_document_parse_file(path: *const c_char) -> YerbaParseResult {
-  if path.is_null() {
-    return YerbaParseResult {
-      document: ptr::null_mut(),
-      error: CString::new("path is null").unwrap_or_default().into_raw(),
-    };
+thread_local! {
+  static LAST_PANIC: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// What a function returns when it panicked. It holds nothing to free, and the caller finds out about
+/// the panic from [`yerba_take_panic`].
+trait Panicked {
+  fn panicked() -> Self;
+}
+
+impl Panicked for bool {
+  fn panicked() -> Self {
+    false
   }
+}
 
-  let file_path = match CStr::from_ptr(path).to_str() {
-    Ok(string) => string,
-    Err(e) => {
-      return YerbaParseResult {
-        document: ptr::null_mut(),
-        error: CString::new(format!("Invalid UTF-8 in path: {}", e)).unwrap_or_default().into_raw(),
-      }
-    }
-  };
+impl Panicked for u64 {
+  fn panicked() -> Self {
+    0
+  }
+}
 
-  match Document::parse_file(file_path) {
-    Ok(document) => YerbaParseResult {
-      document: Box::into_raw(Box::new(document)),
+impl Panicked for *mut c_char {
+  fn panicked() -> Self {
+    ptr::null_mut()
+  }
+}
+
+impl Panicked for YerbaResult {
+  fn panicked() -> Self {
+    YerbaResult {
+      success: false,
       error: ptr::null_mut(),
-    },
+    }
+  }
+}
 
-    Err(e) => YerbaParseResult {
+impl Panicked for YerbaParseResult {
+  fn panicked() -> Self {
+    YerbaParseResult {
       document: ptr::null_mut(),
-      error: CString::new(e.to_string()).unwrap_or_default().into_raw(),
-    },
+      error: ptr::null_mut(),
+    }
+  }
+}
+
+impl Panicked for YerbaTypedList {
+  fn panicked() -> Self {
+    YerbaTypedList {
+      json: ptr::null_mut(),
+      length: 0,
+    }
+  }
+}
+
+impl Panicked for YerbaNodeList {
+  fn panicked() -> Self {
+    YerbaNodeList {
+      records: ptr::null_mut(),
+      length: 0,
+    }
+  }
+}
+
+impl Panicked for YerbaGetResult {
+  fn panicked() -> Self {
+    YerbaGetResult::empty()
+  }
+}
+
+/// Runs the body of an exported function, so that a panic is recorded for [`yerba_take_panic`]
+/// instead of aborting the process at the `extern "C"` boundary.
+fn guarded<T: Panicked>(call: impl FnOnce() -> T) -> T {
+  match catch_unwind(AssertUnwindSafe(call)) {
+    Ok(value) => value,
+    Err(payload) => {
+      let message = payload
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "yerba panicked".to_string());
+
+      LAST_PANIC.with(|last| *last.borrow_mut() = Some(message));
+
+      T::panicked()
+    }
+  }
+}
+
+/// Returns the message of the panic the previous call on this thread ran into and clears it, or null
+/// if it didn't panic. Free it with `yerba_string_free`.
+#[no_mangle]
+pub extern "C" fn yerba_take_panic() -> *mut c_char {
+  match LAST_PANIC.with(|last| last.borrow_mut().take()) {
+    Some(message) => CString::new(message.replace('\0', "")).unwrap_or_default().into_raw(),
+    None => ptr::null_mut(),
   }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn yerba_document_parse(content: *const c_char) -> YerbaParseResult {
-  if content.is_null() {
-    return YerbaParseResult {
-      document: ptr::null_mut(),
-      error: CString::new("content is null").unwrap_or_default().into_raw(),
-    };
-  }
+pub extern "C" fn yerba_panic_for_test() -> bool {
+  let previous = std::panic::take_hook();
 
-  let content_string = match CStr::from_ptr(content).to_str() {
-    Ok(string) => string,
-    Err(e) => {
+  std::panic::set_hook(Box::new(|_| {}));
+
+  let result = guarded(|| panic!("a deliberate panic"));
+
+  std::panic::set_hook(previous);
+
+  result
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn yerba_document_parse_file(path: *const c_char) -> YerbaParseResult {
+  guarded(|| {
+    if path.is_null() {
       return YerbaParseResult {
         document: ptr::null_mut(),
-        error: CString::new(format!("Invalid UTF-8: {}", e)).unwrap_or_default().into_raw(),
-      }
+        error: CString::new("path is null").unwrap_or_default().into_raw(),
+      };
     }
-  };
 
-  match Document::parse(content_string) {
-    Ok(document) => YerbaParseResult {
-      document: Box::into_raw(Box::new(document)),
-      error: ptr::null_mut(),
-    },
+    let file_path = match CStr::from_ptr(path).to_str() {
+      Ok(string) => string,
+      Err(e) => {
+        return YerbaParseResult {
+          document: ptr::null_mut(),
+          error: CString::new(format!("Invalid UTF-8 in path: {}", e)).unwrap_or_default().into_raw(),
+        }
+      }
+    };
 
-    Err(e) => YerbaParseResult {
-      document: ptr::null_mut(),
-      error: CString::new(e.to_string()).unwrap_or_default().into_raw(),
-    },
-  }
+    match Document::parse_file(file_path) {
+      Ok(document) => YerbaParseResult {
+        document: Box::into_raw(Box::new(document)),
+        error: ptr::null_mut(),
+      },
+
+      Err(e) => YerbaParseResult {
+        document: ptr::null_mut(),
+        error: CString::new(e.to_string()).unwrap_or_default().into_raw(),
+      },
+    }
+  })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn yerba_document_parse(content: *const c_char) -> YerbaParseResult {
+  guarded(|| {
+    if content.is_null() {
+      return YerbaParseResult {
+        document: ptr::null_mut(),
+        error: CString::new("content is null").unwrap_or_default().into_raw(),
+      };
+    }
+
+    let content_string = match CStr::from_ptr(content).to_str() {
+      Ok(string) => string,
+      Err(e) => {
+        return YerbaParseResult {
+          document: ptr::null_mut(),
+          error: CString::new(format!("Invalid UTF-8: {}", e)).unwrap_or_default().into_raw(),
+        }
+      }
+    };
+
+    match Document::parse(content_string) {
+      Ok(document) => YerbaParseResult {
+        document: Box::into_raw(Box::new(document)),
+        error: ptr::null_mut(),
+      },
+
+      Err(e) => YerbaParseResult {
+        document: ptr::null_mut(),
+        error: CString::new(e.to_string()).unwrap_or_default().into_raw(),
+      },
+    }
+  })
 }
 
 const EMPTY_LOCATION: YerbaLocation = YerbaLocation {
@@ -261,7 +379,7 @@ const EMPTY_LOCATION: YerbaLocation = YerbaLocation {
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_generation(document: *const Document) -> u64 {
-  (*document).generation()
+  guarded(|| (*document).generation())
 }
 
 #[no_mangle]
@@ -273,45 +391,47 @@ pub unsafe extern "C" fn yerba_document_free(document: *mut Document) {
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_get(document: *const Document, selector: *const c_char) -> YerbaGetResult {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  if let Err(e) = Document::validate_selector(selector_string) {
-    return YerbaGetResult::with_error(&e.to_string());
-  }
-
-  let info = document.get_node_info(selector_string);
-  let location = location_to_ffi(info.location);
-  let key_location = location_to_ffi(info.key_location);
-
-  let key_name = info
-    .key_name
-    .map(|name| CString::new(name).unwrap_or_default().into_raw())
-    .unwrap_or(ptr::null_mut());
-
-  let base = YerbaGetResult::empty().with_location(location, key_name, key_location);
-
-  if info.is_list {
-    let typed: Vec<serde_json::Value> = info
-      .list_values
-      .iter()
-      .map(|value| {
-        serde_json::json!({
-          "text": typed_text(&value.text, detect_yaml_type(value)),
-          "type": detect_yaml_type(value) as u8
-        })
-      })
-      .collect();
-
-    let json = serde_json::to_string(&typed).unwrap_or_else(|_| "[]".to_string());
-
-    base.list(&json, info.list_values.len())
-  } else {
-    match info.value {
-      Some(scalar) => base.scalar(&scalar.text, detect_yaml_type(&scalar)),
-      None => base.with_node_type(info.node_type),
+    if let Err(e) = Document::validate_selector(selector_string) {
+      return YerbaGetResult::with_error(&e.to_string());
     }
-  }
+
+    let info = document.get_node_info(selector_string);
+    let location = location_to_ffi(info.location);
+    let key_location = location_to_ffi(info.key_location);
+
+    let key_name = info
+      .key_name
+      .map(|name| CString::new(name).unwrap_or_default().into_raw())
+      .unwrap_or(ptr::null_mut());
+
+    let base = YerbaGetResult::empty().with_location(location, key_name, key_location);
+
+    if info.is_list {
+      let typed: Vec<serde_json::Value> = info
+        .list_values
+        .iter()
+        .map(|value| {
+          serde_json::json!({
+            "text": typed_text(&value.text, detect_yaml_type(value)),
+            "type": detect_yaml_type(value) as u8
+          })
+        })
+        .collect();
+
+      let json = serde_json::to_string(&typed).unwrap_or_else(|_| "[]".to_string());
+
+      base.list(&json, info.list_values.len())
+    } else {
+      match info.value {
+        Some(scalar) => base.scalar(&scalar.text, detect_yaml_type(&scalar)),
+        None => base.with_node_type(info.node_type),
+      }
+    }
+  })
 }
 
 fn location_to_ffi(location: crate::Location) -> YerbaLocation {
@@ -343,59 +463,69 @@ fn location_json(location: &crate::Location) -> serde_json::Value {
 /// Caller must free with yerba_string_free.
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_source(document: *const Document, selector: *const c_char) -> *mut c_char {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  match document.source(selector_string) {
-    Ok(text) => CString::new(text).unwrap_or_default().into_raw(),
-    Err(_) => ptr::null_mut(),
-  }
+    match document.source(selector_string) {
+      Ok(text) => CString::new(text).unwrap_or_default().into_raw(),
+      Err(_) => ptr::null_mut(),
+    }
+  })
 }
 
 /// Caller must free with yerba_string_free.
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_get_value(document: *const Document, selector: *const c_char) -> *mut c_char {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  match document.get_value(selector_string) {
-    Some(value) => {
-      let json_string = crate::json::yaml_to_json_string_allowing_nan(&value);
+    match document.get_value(selector_string) {
+      Some(value) => {
+        let json_string = crate::json::yaml_to_json_string_allowing_nan(&value);
 
-      CString::new(json_string).unwrap_or_default().into_raw()
+        CString::new(json_string).unwrap_or_default().into_raw()
+      }
+
+      None => ptr::null_mut(),
     }
-
-    None => ptr::null_mut(),
-  }
+  })
 }
 
 /// Caller must free with yerba_string_free.
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_selectors(document: *const Document) -> *mut c_char {
-  let document = &*document;
+  guarded(|| {
+    let document = &*document;
 
-  let selectors = document.selectors();
-  let json_string = serde_json::to_string(&selectors).unwrap_or_else(|_| "[]".to_string());
+    let selectors = document.selectors();
+    let json_string = serde_json::to_string(&selectors).unwrap_or_else(|_| "[]".to_string());
 
-  CString::new(json_string).unwrap_or_default().into_raw()
+    CString::new(json_string).unwrap_or_default().into_raw()
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_resolve_selectors(document: *const Document, selector: *const c_char) -> *mut c_char {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  let selectors = document.resolve_selectors(selector_string);
-  let json_string = serde_json::to_string(&selectors).unwrap_or_else(|_| "[]".to_string());
+    let selectors = document.resolve_selectors(selector_string);
+    let json_string = serde_json::to_string(&selectors).unwrap_or_else(|_| "[]".to_string());
 
-  CString::new(json_string).unwrap_or_default().into_raw()
+    CString::new(json_string).unwrap_or_default().into_raw()
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_selector_has_wildcard(selector: *const c_char) -> bool {
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  crate::selector::Selector::parse(selector_string).has_wildcard()
+    crate::selector::Selector::parse(selector_string).has_wildcard()
+  })
 }
 
 /// Parses a selector into JSON: `{"relative": bool, "segments": [...]}`.
@@ -403,194 +533,220 @@ pub unsafe extern "C" fn yerba_selector_has_wildcard(selector: *const c_char) ->
 /// Keys are encoded as strings, indexes as integers (negative from the end), `[]` as `{"all": "items"}` and `*` as `{"all": "keys"}`.
 #[no_mangle]
 pub unsafe extern "C" fn yerba_selector_parse(selector: *const c_char) -> *mut c_char {
-  use crate::selector::{Selector, SelectorSegment};
+  guarded(|| {
+    use crate::selector::{Selector, SelectorSegment};
 
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let selector = Selector::parse(selector_string);
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let selector = Selector::parse(selector_string);
 
-  let segments: Vec<serde_json::Value> = selector
-    .segments()
-    .iter()
-    .map(|segment| match segment {
-      SelectorSegment::Key(key) => serde_json::json!(key),
-      SelectorSegment::Index(index) => serde_json::json!(index),
-      SelectorSegment::IndexFromEnd(offset) => serde_json::json!(-(*offset.min(&(i64::MAX as usize)) as i64)),
-      SelectorSegment::AllItems => serde_json::json!({ "all": "items" }),
-      SelectorSegment::AllKeys => serde_json::json!({ "all": "keys" }),
-    })
-    .collect();
+    let segments: Vec<serde_json::Value> = selector
+      .segments()
+      .iter()
+      .map(|segment| match segment {
+        SelectorSegment::Key(key) => serde_json::json!(key),
+        SelectorSegment::Index(index) => serde_json::json!(index),
+        SelectorSegment::IndexFromEnd(offset) => serde_json::json!(-(*offset.min(&(i64::MAX as usize)) as i64)),
+        SelectorSegment::AllItems => serde_json::json!({ "all": "items" }),
+        SelectorSegment::AllKeys => serde_json::json!({ "all": "keys" }),
+      })
+      .collect();
 
-  let json = serde_json::json!({ "relative": selector.is_relative(), "segments": segments });
+    let json = serde_json::json!({ "relative": selector.is_relative(), "segments": segments });
 
-  CString::new(json.to_string()).unwrap_or_default().into_raw()
+    CString::new(json.to_string()).unwrap_or_default().into_raw()
+  })
 }
 
 /// Builds a selector string from a JSON array of segments, encoded like `yerba_selector_parse` returns them.
 #[no_mangle]
 pub unsafe extern "C" fn yerba_selector_build(segments_json: *const c_char, relative: bool) -> *mut c_char {
-  use crate::selector::{Selector, SelectorSegment};
+  guarded(|| {
+    use crate::selector::{Selector, SelectorSegment};
 
-  let json_string = CStr::from_ptr(segments_json).to_str().unwrap_or("[]");
-  let values: Vec<serde_json::Value> = serde_json::from_str(json_string).unwrap_or_default();
+    let json_string = CStr::from_ptr(segments_json).to_str().unwrap_or("[]");
+    let values: Vec<serde_json::Value> = serde_json::from_str(json_string).unwrap_or_default();
 
-  let segments: Vec<SelectorSegment> = values
-    .iter()
-    .filter_map(|value| match value {
-      serde_json::Value::String(key) => Some(SelectorSegment::Key(key.clone())),
-      serde_json::Value::Number(number) => match number.as_i64() {
-        Some(index) if index < 0 => Some(SelectorSegment::IndexFromEnd(index.unsigned_abs() as usize)),
-        _ => number.as_u64().map(|index| SelectorSegment::Index(index as usize)),
-      },
-      serde_json::Value::Object(object) => match object.get("all").and_then(|all| all.as_str()) {
-        Some("items") => Some(SelectorSegment::AllItems),
-        Some("keys") => Some(SelectorSegment::AllKeys),
+    let segments: Vec<SelectorSegment> = values
+      .iter()
+      .filter_map(|value| match value {
+        serde_json::Value::String(key) => Some(SelectorSegment::Key(key.clone())),
+        serde_json::Value::Number(number) => match number.as_i64() {
+          Some(index) if index < 0 => Some(SelectorSegment::IndexFromEnd(index.unsigned_abs() as usize)),
+          _ => number.as_u64().map(|index| SelectorSegment::Index(index as usize)),
+        },
+        serde_json::Value::Object(object) => match object.get("all").and_then(|all| all.as_str()) {
+          Some("items") => Some(SelectorSegment::AllItems),
+          Some("keys") => Some(SelectorSegment::AllKeys),
+          _ => None,
+        },
         _ => None,
-      },
-      _ => None,
-    })
-    .collect();
+      })
+      .collect();
 
-  let selector_string = Selector::Absolute(segments).to_selector_string();
-  let selector_string = if relative && !selector_string.is_empty() {
-    format!(".{}", selector_string)
-  } else {
-    selector_string
-  };
+    let selector_string = Selector::Absolute(segments).to_selector_string();
+    let selector_string = if relative && !selector_string.is_empty() {
+      format!(".{}", selector_string)
+    } else {
+      selector_string
+    };
 
-  CString::new(selector_string).unwrap_or_default().into_raw()
+    CString::new(selector_string).unwrap_or_default().into_raw()
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_keys(document: *const Document, selector: *const c_char) -> *mut c_char {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  let keys = document.keys_at(selector_string);
-  let json_string = serde_json::to_string(&keys).unwrap_or_else(|_| "[]".to_string());
+    let keys = document.keys_at(selector_string);
+    let json_string = serde_json::to_string(&keys).unwrap_or_else(|_| "[]".to_string());
 
-  CString::new(json_string).unwrap_or_default().into_raw()
+    CString::new(json_string).unwrap_or_default().into_raw()
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_get_quote_style(document: *const Document, selector: *const c_char) -> *mut c_char {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  match document.get_quote_style(selector_string) {
-    Some(style) => {
-      let ruby_style = style.replace('-', "_");
+    match document.get_quote_style(selector_string) {
+      Some(style) => {
+        let ruby_style = style.replace('-', "_");
 
-      CString::new(ruby_style).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+        CString::new(ruby_style).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+      }
+
+      None => std::ptr::null_mut(),
     }
-
-    None => std::ptr::null_mut(),
-  }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_set_quote_style(document: *mut Document, selector: *const c_char, style: *const c_char) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let style_string = &CStr::from_ptr(style).to_str().unwrap_or("").replace('_', "-");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let style_string = &CStr::from_ptr(style).to_str().unwrap_or("").replace('_', "-");
 
-  let quote_style = match style_string.parse::<QuoteStyle>() {
-    Ok(style) => style,
-    Err(e) => return YerbaResult::err(&e),
-  };
+    let quote_style = match style_string.parse::<QuoteStyle>() {
+      Ok(style) => style,
+      Err(e) => return YerbaResult::err(&e),
+    };
 
-  match document.enforce_quotes_at(&quote_style, Some(selector_string)) {
-    Ok(_warnings) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.enforce_quotes_at(&quote_style, Some(selector_string)) {
+      Ok(_warnings) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_get_collection_style(document: *const Document, selector: *const c_char) -> *mut c_char {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  match document.get_collection_style(selector_string) {
-    Some(style) => CString::new(style).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
-    None => std::ptr::null_mut(),
-  }
+    match document.get_collection_style(selector_string) {
+      Some(style) => CString::new(style).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+      None => std::ptr::null_mut(),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_set_collection_style(document: *mut Document, selector: *const c_char, style: *const c_char) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let style_string = CStr::from_ptr(style).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let style_string = CStr::from_ptr(style).to_str().unwrap_or("");
 
-  match document.set_collection_style(selector_string, style_string) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.set_collection_style(selector_string, style_string) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_get_sequence_indent(document: *const Document, selector: *const c_char) -> *mut c_char {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  match document.get_sequence_indent(selector_string) {
-    Some(style) => CString::new(style).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
-    None => std::ptr::null_mut(),
-  }
+    match document.get_sequence_indent(selector_string) {
+      Some(style) => CString::new(style).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut()),
+      None => std::ptr::null_mut(),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_set_sequence_indent(document: *mut Document, selector: *const c_char, style: *const c_char) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let style_string = CStr::from_ptr(style).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let style_string = CStr::from_ptr(style).to_str().unwrap_or("");
 
-  match document.set_sequence_indent(selector_string, style_string) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.set_sequence_indent(selector_string, style_string) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_validate_condition(condition: *const c_char, item_context: bool) -> *mut c_char {
-  if condition.is_null() {
-    return ptr::null_mut();
-  }
+  guarded(|| {
+    if condition.is_null() {
+      return ptr::null_mut();
+    }
 
-  let cond = CStr::from_ptr(condition).to_str().unwrap_or("");
+    let cond = CStr::from_ptr(condition).to_str().unwrap_or("");
 
-  let result = if item_context {
-    crate::validate_item_condition(cond)
-  } else {
-    crate::validate_condition(cond)
-  };
+    let result = if item_context {
+      crate::validate_item_condition(cond)
+    } else {
+      crate::validate_condition(cond)
+    };
 
-  match result {
-    Ok(()) => ptr::null_mut(),
-    Err(error) => CString::new(error.to_string()).unwrap_or_default().into_raw(),
-  }
+    match result {
+      Ok(()) => ptr::null_mut(),
+      Err(error) => CString::new(error.to_string()).unwrap_or_default().into_raw(),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_evaluate_condition(document: *const Document, parent_selector: *const c_char, condition: *const c_char) -> bool {
-  let document = &*document;
-  let parent = CStr::from_ptr(parent_selector).to_str().unwrap_or("");
-  let cond = CStr::from_ptr(condition).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &*document;
+    let parent = CStr::from_ptr(parent_selector).to_str().unwrap_or("");
+    let cond = CStr::from_ptr(condition).to_str().unwrap_or("");
 
-  document.evaluate_condition(parent, cond).unwrap_or(false)
+    document.evaluate_condition(parent, cond).unwrap_or(false)
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_exists(document: *const Document, selector: *const c_char) -> bool {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  document.exists(selector_string)
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    document.exists(selector_string)
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_valid_selector(document: *const Document, selector: *const c_char) -> bool {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  document.is_valid_selector(selector_string)
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    document.is_valid_selector(selector_string)
+  })
 }
 
 #[no_mangle]
@@ -600,17 +756,19 @@ pub unsafe extern "C" fn yerba_document_find(
   condition: *const c_char,
   select: *const c_char,
 ) -> *mut c_char {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  let condition_string = if condition.is_null() { None } else { CStr::from_ptr(condition).to_str().ok() };
+    let condition_string = if condition.is_null() { None } else { CStr::from_ptr(condition).to_str().ok() };
 
-  let select_string = if select.is_null() { None } else { CStr::from_ptr(select).to_str().ok() };
+    let select_string = if select.is_null() { None } else { CStr::from_ptr(select).to_str().ok() };
 
-  let results = document.find_items(selector_string, condition_string, select_string).unwrap_or_default();
-  let json = serde_json::to_string_pretty(&results).unwrap_or_else(|_| "[]".to_string());
+    let results = document.find_items(selector_string, condition_string, select_string).unwrap_or_default();
+    let json = serde_json::to_string_pretty(&results).unwrap_or_else(|_| "[]".to_string());
 
-  CString::new(json).unwrap_or_default().into_raw()
+    CString::new(json).unwrap_or_default().into_raw()
+  })
 }
 
 unsafe fn borrow_value<'a>(value: *const c_char, length: usize) -> &'a str {
@@ -631,22 +789,24 @@ pub unsafe extern "C" fn yerba_document_set(
   plain: bool,
   all: bool,
 ) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let value_string = borrow_value(value, value_length);
-  let verbatim = plain || value_type != YerbaValueType::String;
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let value_string = borrow_value(value, value_length);
+    let verbatim = plain || value_type != YerbaValueType::String;
 
-  let result = match (all, verbatim) {
-    (true, false) => document.set_all(selector_string, value_string),
-    (true, true) => document.set_all_plain(selector_string, value_string),
-    (false, false) => document.set(selector_string, value_string),
-    (false, true) => document.set_plain(selector_string, value_string),
-  };
+    let result = match (all, verbatim) {
+      (true, false) => document.set_all(selector_string, value_string),
+      (true, true) => document.set_all_plain(selector_string, value_string),
+      (false, false) => document.set(selector_string, value_string),
+      (false, true) => document.set_plain(selector_string, value_string),
+    };
 
-  match result {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match result {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
@@ -662,42 +822,44 @@ pub unsafe extern "C" fn yerba_document_insert(
   after: *const c_char,
   at: i64,
 ) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let raw_value = borrow_value(value, value_length);
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let raw_value = borrow_value(value, value_length);
 
-  let value_string = match value_type {
-    YerbaValueType::String if !plain => {
-      let style = if style.is_null() { None } else { CStr::from_ptr(style).to_str().ok() };
+    let value_string = match value_type {
+      YerbaValueType::String if !plain => {
+        let style = if style.is_null() { None } else { CStr::from_ptr(style).to_str().ok() };
 
-      crate::syntax::quote_scalar_styled(raw_value, style)
+        crate::syntax::quote_scalar_styled(raw_value, style)
+      }
+
+      _ => raw_value.to_string(),
+    };
+
+    let position = if at >= 0 {
+      InsertPosition::At(at as usize)
+    } else if !before.is_null() {
+      let target = CStr::from_ptr(before).to_str().unwrap_or("");
+      InsertPosition::before(target)
+    } else if !after.is_null() {
+      let target = CStr::from_ptr(after).to_str().unwrap_or("");
+      InsertPosition::after(target)
+    } else {
+      InsertPosition::Last
+    };
+
+    let result = if plain {
+      document.insert_fragment_into(selector_string, &value_string, position)
+    } else {
+      document.insert_into(selector_string, &value_string, position)
+    };
+
+    match result {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
     }
-
-    _ => raw_value.to_string(),
-  };
-
-  let position = if at >= 0 {
-    InsertPosition::At(at as usize)
-  } else if !before.is_null() {
-    let target = CStr::from_ptr(before).to_str().unwrap_or("");
-    InsertPosition::before(target)
-  } else if !after.is_null() {
-    let target = CStr::from_ptr(after).to_str().unwrap_or("");
-    InsertPosition::after(target)
-  } else {
-    InsertPosition::Last
-  };
-
-  let result = if plain {
-    document.insert_fragment_into(selector_string, &value_string, position)
-  } else {
-    document.insert_into(selector_string, &value_string, position)
-  };
-
-  match result {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+  })
 }
 
 #[no_mangle]
@@ -709,105 +871,119 @@ pub unsafe extern "C" fn yerba_document_insert_object(
   after: *const c_char,
   at: i64,
 ) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let json_string = CStr::from_ptr(json).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let json_string = CStr::from_ptr(json).to_str().unwrap_or("");
 
-  let json_value: serde_json::Value = match serde_json::from_str(json_string) {
-    Ok(value) => value,
-    Err(e) => return YerbaResult::err(&format!("Invalid JSON: {}", e)),
-  };
+    let json_value: serde_json::Value = match serde_json::from_str(json_string) {
+      Ok(value) => value,
+      Err(e) => return YerbaResult::err(&format!("Invalid JSON: {}", e)),
+    };
 
-  let position = if at >= 0 {
-    InsertPosition::At(at as usize)
-  } else if !before.is_null() {
-    let target = CStr::from_ptr(before).to_str().unwrap_or("");
-    InsertPosition::before(target)
-  } else if !after.is_null() {
-    let target = CStr::from_ptr(after).to_str().unwrap_or("");
-    InsertPosition::after(target)
-  } else {
-    InsertPosition::Last
-  };
+    let position = if at >= 0 {
+      InsertPosition::At(at as usize)
+    } else if !before.is_null() {
+      let target = CStr::from_ptr(before).to_str().unwrap_or("");
+      InsertPosition::before(target)
+    } else if !after.is_null() {
+      let target = CStr::from_ptr(after).to_str().unwrap_or("");
+      InsertPosition::after(target)
+    } else {
+      InsertPosition::Last
+    };
 
-  match document.insert_object(selector_string, &json_value, position) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.insert_object(selector_string, &json_value, position) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_delete(document: *mut Document, selector: *const c_char) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  match document.delete(selector_string) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.delete(selector_string) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_insert_objects(document: *mut Document, selector: *const c_char, json: *const c_char) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let json_string = CStr::from_ptr(json).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let json_string = CStr::from_ptr(json).to_str().unwrap_or("");
 
-  let json_values: Vec<serde_json::Value> = match serde_json::from_str(json_string) {
-    Ok(values) => values,
-    Err(e) => return YerbaResult::err(&format!("Invalid JSON: {}", e)),
-  };
+    let json_values: Vec<serde_json::Value> = match serde_json::from_str(json_string) {
+      Ok(values) => values,
+      Err(e) => return YerbaResult::err(&format!("Invalid JSON: {}", e)),
+    };
 
-  match document.insert_objects(selector_string, &json_values) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.insert_objects(selector_string, &json_values) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_remove(document: *mut Document, selector: *const c_char, value: *const c_char) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let value_string = CStr::from_ptr(value).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let value_string = CStr::from_ptr(value).to_str().unwrap_or("");
 
-  match document.remove(selector_string, value_string) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.remove(selector_string, value_string) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_remove_at(document: *mut Document, selector: *const c_char, index: usize) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  match document.remove_at(selector_string, index) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.remove_at(selector_string, index) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_move_item(document: *mut Document, selector: *const c_char, from: usize, to: usize) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  match document.move_item(selector_string, from, to) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.move_item(selector_string, from, to) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_rename(document: *mut Document, source: *const c_char, dest: *const c_char) -> YerbaResult {
-  let document = &mut *document;
-  let source_string = CStr::from_ptr(source).to_str().unwrap_or("");
-  let dest_string = CStr::from_ptr(dest).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let source_string = CStr::from_ptr(source).to_str().unwrap_or("");
+    let dest_string = CStr::from_ptr(dest).to_str().unwrap_or("");
 
-  match document.rename(source_string, dest_string) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.rename(source_string, dest_string) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
@@ -818,57 +994,63 @@ pub unsafe extern "C" fn yerba_document_sort(
   case_sensitive: bool,
   missing: *const c_char,
 ) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  let by_string = if by.is_null() { None } else { CStr::from_ptr(by).to_str().ok() };
+    let by_string = if by.is_null() { None } else { CStr::from_ptr(by).to_str().ok() };
 
-  let sort_fields: Vec<crate::SortField> = match by_string {
-    Some(fields) => crate::SortField::parse_list(fields),
-    None => vec![],
-  };
+    let sort_fields: Vec<crate::SortField> = match by_string {
+      Some(fields) => crate::SortField::parse_list(fields),
+      None => vec![],
+    };
 
-  let missing = if missing.is_null() {
-    None
-  } else {
-    match CStr::from_ptr(missing).to_str().unwrap_or("").parse::<crate::SortMissing>() {
-      Ok(missing) => Some(missing),
-      Err(error) => return YerbaResult::err(&error),
+    let missing = if missing.is_null() {
+      None
+    } else {
+      match CStr::from_ptr(missing).to_str().unwrap_or("").parse::<crate::SortMissing>() {
+        Ok(missing) => Some(missing),
+        Err(error) => return YerbaResult::err(&error),
+      }
+    };
+
+    match document.sort_items_with(selector_string, &sort_fields, case_sensitive, missing) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
     }
-  };
-
-  match document.sort_items_with(selector_string, &sort_fields, case_sensitive, missing) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_reorder(document: *mut Document, selector: *const c_char, by: *const c_char, order_csv: *const c_char) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let by_string = CStr::from_ptr(by).to_str().unwrap_or("");
-  let order_string = CStr::from_ptr(order_csv).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let by_string = CStr::from_ptr(by).to_str().unwrap_or("");
+    let order_string = CStr::from_ptr(order_csv).to_str().unwrap_or("");
 
-  let desired_order: Vec<&str> = order_string.split(',').map(|s| s.trim()).collect();
+    let desired_order: Vec<&str> = order_string.split(',').map(|s| s.trim()).collect();
 
-  match document.reorder_items(selector_string, by_string, &desired_order) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.reorder_items(selector_string, by_string, &desired_order) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_sort_keys(document: *mut Document, selector: *const c_char, order: *const c_char) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let order_string = CStr::from_ptr(order).to_str().unwrap_or("");
-  let key_order: Vec<&str> = order_string.split(',').collect();
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let order_string = CStr::from_ptr(order).to_str().unwrap_or("");
+    let key_order: Vec<&str> = order_string.split(',').collect();
 
-  match document.sort_keys(selector_string, &key_order) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.sort_keys(selector_string, &key_order) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
@@ -878,150 +1060,164 @@ pub unsafe extern "C" fn yerba_document_quote_style(
   key_style: *const c_char,
   value_style: *const c_char,
 ) -> YerbaResult {
-  let document = &mut *document;
+  guarded(|| {
+    let document = &mut *document;
 
-  let selector = if selector.is_null() { None } else { CStr::from_ptr(selector).to_str().ok() };
+    let selector = if selector.is_null() { None } else { CStr::from_ptr(selector).to_str().ok() };
 
-  let key = if key_style.is_null() {
-    None
-  } else {
-    CStr::from_ptr(key_style).to_str().ok().and_then(|s| s.parse::<crate::KeyStyle>().ok())
-  };
+    let key = if key_style.is_null() {
+      None
+    } else {
+      CStr::from_ptr(key_style).to_str().ok().and_then(|s| s.parse::<crate::KeyStyle>().ok())
+    };
 
-  let value = if value_style.is_null() {
-    None
-  } else {
-    CStr::from_ptr(value_style).to_str().ok().and_then(|s| s.parse::<QuoteStyle>().ok())
-  };
+    let value = if value_style.is_null() {
+      None
+    } else {
+      CStr::from_ptr(value_style).to_str().ok().and_then(|s| s.parse::<QuoteStyle>().ok())
+    };
 
-  match document.enforce_quote_style(key.as_ref(), value.as_ref(), selector) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.enforce_quote_style(key.as_ref(), value.as_ref(), selector) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_blank_lines(document: *mut Document, selector: *const c_char, count: usize) -> YerbaResult {
-  let document = &mut *document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  match document.enforce_blank_lines(selector_string, count) {
-    Ok(()) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+    match document.enforce_blank_lines(selector_string, count) {
+      Ok(()) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
+    }
+  })
 }
 
 /// Caller must free with yerba_string_free.
 #[cfg(feature = "schema")]
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_validate_schema(document: *const Document, schema_json: *const c_char, selector: *const c_char) -> *mut c_char {
-  let document = &*document;
-  let schema_string = CStr::from_ptr(schema_json).to_str().unwrap_or("");
-  let selector_string = if selector.is_null() { None } else { CStr::from_ptr(selector).to_str().ok() };
+  guarded(|| {
+    let document = &*document;
+    let schema_string = CStr::from_ptr(schema_json).to_str().unwrap_or("");
+    let selector_string = if selector.is_null() { None } else { CStr::from_ptr(selector).to_str().ok() };
 
-  let schema: serde_json::Value = match serde_json::from_str(schema_string) {
-    Ok(schema) => schema,
-    Err(e) => {
-      let error = serde_json::json!([{"message": format!("invalid schema: {}", e), "selector": "", "line": null}]);
-      return CString::new(error.to_string()).unwrap_or_default().into_raw();
+    let schema: serde_json::Value = match serde_json::from_str(schema_string) {
+      Ok(schema) => schema,
+      Err(e) => {
+        let error = serde_json::json!([{"message": format!("invalid schema: {}", e), "selector": "", "line": null}]);
+        return CString::new(error.to_string()).unwrap_or_default().into_raw();
+      }
+    };
+
+    let errors = document.validate_schema(&schema, false, selector_string);
+
+    if errors.is_empty() {
+      return ptr::null_mut();
     }
-  };
 
-  let errors = document.validate_schema(&schema, false, selector_string);
-
-  if errors.is_empty() {
-    return ptr::null_mut();
-  }
-
-  let json_errors: Vec<serde_json::Value> = errors
-    .iter()
-    .map(|error| {
-      serde_json::json!({
-        "message": error.message,
-        "path": error.path,
-        "line": error.line,
-        "item_label": error.item_label,
+    let json_errors: Vec<serde_json::Value> = errors
+      .iter()
+      .map(|error| {
+        serde_json::json!({
+          "message": error.message,
+          "path": error.path,
+          "line": error.line,
+          "item_label": error.item_label,
+        })
       })
-    })
-    .collect();
+      .collect();
 
-  CString::new(serde_json::to_string(&json_errors).unwrap_or_else(|_| "[]".to_string()))
-    .unwrap_or_default()
-    .into_raw()
+    CString::new(serde_json::to_string(&json_errors).unwrap_or_else(|_| "[]".to_string()))
+      .unwrap_or_default()
+      .into_raw()
+  })
 }
 
 /// Caller must free with yerba_string_free.
 #[cfg(feature = "cli")]
 #[no_mangle]
 pub unsafe extern "C" fn yerba_yerbafile_find(directory: *const c_char) -> *mut c_char {
-  let start = if directory.is_null() {
-    std::env::current_dir().ok()
-  } else {
-    CStr::from_ptr(directory).to_str().ok().map(std::path::PathBuf::from)
-  };
+  guarded(|| {
+    let start = if directory.is_null() {
+      std::env::current_dir().ok()
+    } else {
+      CStr::from_ptr(directory).to_str().ok().map(std::path::PathBuf::from)
+    };
 
-  let selector = match start {
-    Some(dir) => crate::Yerbafile::find_from(dir),
-    None => None,
-  };
+    let selector = match start {
+      Some(dir) => crate::Yerbafile::find_from(dir),
+      None => None,
+    };
 
-  match selector {
-    Some(selector) => CString::new(selector.to_string_lossy().to_string()).unwrap_or_default().into_raw(),
-    None => ptr::null_mut(),
-  }
+    match selector {
+      Some(selector) => CString::new(selector.to_string_lossy().to_string()).unwrap_or_default().into_raw(),
+      None => ptr::null_mut(),
+    }
+  })
 }
 
 #[cfg(feature = "cli")]
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_apply_yerbafile(document: *mut Document, file_path: *const c_char, yerbafile_path: *const c_char) -> YerbaResult {
-  let document = &mut *document;
-  let file_path_string = CStr::from_ptr(file_path).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &mut *document;
+    let file_path_string = CStr::from_ptr(file_path).to_str().unwrap_or("");
 
-  let yerbafile = if yerbafile_path.is_null() {
-    match crate::Yerbafile::find() {
-      Some(selector) => match crate::Yerbafile::load(&selector) {
+    let yerbafile = if yerbafile_path.is_null() {
+      match crate::Yerbafile::find() {
+        Some(selector) => match crate::Yerbafile::load(&selector) {
+          Ok(yerbafile) => yerbafile,
+          Err(e) => return YerbaResult::err(&e.to_string()),
+        },
+
+        None => return YerbaResult::err("No Yerbafile found"),
+      }
+    } else {
+      let selector = CStr::from_ptr(yerbafile_path).to_str().unwrap_or("");
+
+      match crate::Yerbafile::load(selector) {
         Ok(yerbafile) => yerbafile,
         Err(e) => return YerbaResult::err(&e.to_string()),
-      },
+      }
+    };
 
-      None => return YerbaResult::err("No Yerbafile found"),
+    match yerbafile.apply_to_document(document, file_path_string) {
+      Ok(_) => YerbaResult::ok(),
+      Err(e) => YerbaResult::err(&e.to_string()),
     }
-  } else {
-    let selector = CStr::from_ptr(yerbafile_path).to_str().unwrap_or("");
-
-    match crate::Yerbafile::load(selector) {
-      Ok(yerbafile) => yerbafile,
-      Err(e) => return YerbaResult::err(&e.to_string()),
-    }
-  };
-
-  match yerbafile.apply_to_document(document, file_path_string) {
-    Ok(_) => YerbaResult::ok(),
-    Err(e) => YerbaResult::err(&e.to_string()),
-  }
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_to_string(document: *const Document) -> *mut c_char {
-  let document = &*document;
-  let content = document.to_string();
+  guarded(|| {
+    let document = &*document;
+    let content = document.to_string();
 
-  CString::new(content).unwrap_or_default().into_raw()
+    CString::new(content).unwrap_or_default().into_raw()
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_quote_scalar(value: *const c_char, length: usize, style: *const c_char) -> *mut c_char {
-  let bytes = std::slice::from_raw_parts(value as *const u8, length);
+  guarded(|| {
+    let bytes = std::slice::from_raw_parts(value as *const u8, length);
 
-  let Ok(value) = std::str::from_utf8(bytes) else {
-    return std::ptr::null_mut();
-  };
+    let Ok(value) = std::str::from_utf8(bytes) else {
+      return std::ptr::null_mut();
+    };
 
-  let style = if style.is_null() { None } else { CStr::from_ptr(style).to_str().ok() };
+    let style = if style.is_null() { None } else { CStr::from_ptr(style).to_str().ok() };
 
-  CString::new(crate::syntax::quote_scalar_styled(value, style))
-    .map(|string| string.into_raw())
-    .unwrap_or(std::ptr::null_mut())
+    CString::new(crate::syntax::quote_scalar_styled(value, style))
+      .map(|string| string.into_raw())
+      .unwrap_or(std::ptr::null_mut())
+  })
 }
 
 #[no_mangle]
@@ -1040,41 +1236,43 @@ pub unsafe extern "C" fn yerba_result_free(result: YerbaResult) {
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_nodes(document: *const Document) -> YerbaNodeList {
-  let document = &*document;
+  guarded(|| {
+    let document = &*document;
 
-  let records: Vec<YerbaNodeRecord> = document
-    .node_records()
-    .into_iter()
-    .map(|record| YerbaNodeRecord {
-      parent: record.parent.map(|parent| parent as isize).unwrap_or(-1),
-      node_type: record.node_type,
-      selector: CString::new(record.selector).unwrap_or_default().into_raw(),
-      key_name: record
-        .key_name
-        .map(|name| CString::new(name).unwrap_or_default().into_raw())
-        .unwrap_or(ptr::null_mut()),
-      value: match record.scalar {
-        Some(scalar) => YerbaTypedValue::new(&scalar.text, detect_yaml_type(&scalar)),
-        None => YerbaTypedValue {
-          text: ptr::null_mut(),
-          value_type: YerbaValueType::Null,
+    let records: Vec<YerbaNodeRecord> = document
+      .node_records()
+      .into_iter()
+      .map(|record| YerbaNodeRecord {
+        parent: record.parent.map(|parent| parent as isize).unwrap_or(-1),
+        node_type: record.node_type,
+        selector: CString::new(record.selector).unwrap_or_default().into_raw(),
+        key_name: record
+          .key_name
+          .map(|name| CString::new(name).unwrap_or_default().into_raw())
+          .unwrap_or(ptr::null_mut()),
+        value: match record.scalar {
+          Some(scalar) => YerbaTypedValue::new(&scalar.text, detect_yaml_type(&scalar)),
+          None => YerbaTypedValue {
+            text: ptr::null_mut(),
+            value_type: YerbaValueType::Null,
+          },
         },
-      },
-      has_value: record.has_value,
-      location: location_to_ffi(record.location),
-      key_location: location_to_ffi(record.key_location),
-    })
-    .collect();
+        has_value: record.has_value,
+        location: location_to_ffi(record.location),
+        key_location: location_to_ffi(record.key_location),
+      })
+      .collect();
 
-  let mut records = records.into_boxed_slice();
-  let list = YerbaNodeList {
-    records: records.as_mut_ptr(),
-    length: records.len(),
-  };
+    let mut records = records.into_boxed_slice();
+    let list = YerbaNodeList {
+      records: records.as_mut_ptr(),
+      length: records.len(),
+    };
 
-  std::mem::forget(records);
+    std::mem::forget(records);
 
-  list
+    list
+  })
 }
 
 #[no_mangle]
@@ -1153,18 +1351,22 @@ fn located_nodes_to_list(nodes: &[crate::LocatedNode]) -> YerbaTypedList {
 #[cfg(feature = "glob")]
 #[no_mangle]
 pub unsafe extern "C" fn yerba_glob_get(glob_pattern: *const c_char, selector: *const c_char) -> YerbaTypedList {
-  let pattern = CStr::from_ptr(glob_pattern).to_str().unwrap_or("");
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let pattern = CStr::from_ptr(glob_pattern).to_str().unwrap_or("");
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  located_nodes_to_list(&crate::glob_get(pattern, selector_string))
+    located_nodes_to_list(&crate::glob_get(pattern, selector_string))
+  })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn yerba_document_get_all(document: *const Document, selector: *const c_char) -> YerbaTypedList {
-  let document = &*document;
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+  guarded(|| {
+    let document = &*document;
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
 
-  located_nodes_to_list(&document.get_all_located(selector_string))
+    located_nodes_to_list(&document.get_all_located(selector_string))
+  })
 }
 
 #[cfg(feature = "glob")]
@@ -1175,17 +1377,19 @@ pub unsafe extern "C" fn yerba_glob_find(
   condition: *const c_char,
   select: *const c_char,
 ) -> YerbaTypedList {
-  let pattern = CStr::from_ptr(glob_pattern).to_str().unwrap_or("");
-  let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
-  let condition_string = if condition.is_null() { None } else { CStr::from_ptr(condition).to_str().ok() };
-  let select_string = if select.is_null() { None } else { CStr::from_ptr(select).to_str().ok() };
+  guarded(|| {
+    let pattern = CStr::from_ptr(glob_pattern).to_str().unwrap_or("");
+    let selector_string = CStr::from_ptr(selector).to_str().unwrap_or("");
+    let condition_string = if condition.is_null() { None } else { CStr::from_ptr(condition).to_str().ok() };
+    let select_string = if select.is_null() { None } else { CStr::from_ptr(select).to_str().ok() };
 
-  let all_results = crate::glob_find(pattern, selector_string, condition_string, select_string).unwrap_or_default();
-  let length = all_results.len();
-  let json = serde_json::to_string_pretty(&all_results).unwrap_or_else(|_| "[]".to_string());
+    let all_results = crate::glob_find(pattern, selector_string, condition_string, select_string).unwrap_or_default();
+    let length = all_results.len();
+    let json = serde_json::to_string_pretty(&all_results).unwrap_or_else(|_| "[]".to_string());
 
-  YerbaTypedList {
-    json: CString::new(json).unwrap_or_default().into_raw(),
-    length,
-  }
+    YerbaTypedList {
+      json: CString::new(json).unwrap_or_default().into_raw(),
+      length,
+    }
+  })
 }

@@ -10,6 +10,7 @@ static VALUE rb_eError;
 static VALUE rb_ePathNotFoundError;
 static VALUE rb_eParseError;
 static VALUE rb_ePathValidationError;
+static VALUE rb_ePanicError;
 
 static void document_dfree(void *pointer) {
   if (pointer) yerba_document_free(pointer);
@@ -43,6 +44,20 @@ static inline struct Document *get_document(VALUE self) {
 static VALUE make_utf8_string(const char *cstring) {
   return rb_enc_str_new_cstr(cstring, rb_utf8_encoding());
 }
+
+static void raise_if_panicked(void) {
+  char *panic = yerba_take_panic();
+
+  if (!panic) return;
+
+  VALUE message = make_utf8_string(panic);
+  yerba_string_free(panic);
+
+  rb_raise(rb_ePanicError, "%s", StringValueCStr(message));
+}
+
+/* Evaluates to the result of a call into Rust, or raises Yerba::PanicError if that call panicked */
+#define CHECKED(call) ({ __typeof__(call) checked_result = (call); raise_if_panicked(); checked_result; })
 
 static void check_result(YerbaResult result) {
   if (!result.success) {
@@ -104,7 +119,7 @@ static VALUE typed_value_to_ruby(YerbaTypedValue typed_value) {
 static void check_condition(const char *condition, bool item_context) {
   if (!condition) return;
 
-  char *error = yerba_validate_condition(condition, item_context);
+  char *error = CHECKED(yerba_validate_condition(condition, item_context));
 
   if (!error) return;
 
@@ -124,7 +139,7 @@ static int should_proceed(struct Document *document, VALUE opts) {
 
   check_condition(StringValueCStr(v_condition), parent_selector[0] != '\0');
 
-  return yerba_document_evaluate_condition(document, parent_selector, StringValueCStr(v_condition));
+  return CHECKED(yerba_document_evaluate_condition(document, parent_selector, StringValueCStr(v_condition)));
 }
 
 /* Document.new(path) */
@@ -135,12 +150,12 @@ static VALUE document_initialize(int argc, VALUE *argv, VALUE self) {
   YerbaParseResult result;
 
   if (NIL_P(path)) {
-    result = yerba_document_parse("---\n");
+    result = CHECKED(yerba_document_parse("---\n"));
     rb_iv_set(self, "@path", Qnil);
     rb_iv_set(self, "@loaded_mtime", Qnil);
   } else {
     const char *file_path = StringValueCStr(path);
-    result = yerba_document_parse_file(file_path);
+    result = CHECKED(yerba_document_parse_file(file_path));
     rb_iv_set(self, "@path", path);
     rb_iv_set(self, "@loaded_mtime", rb_funcall(rb_cFile, rb_intern("mtime"), 1, path));
   }
@@ -160,7 +175,7 @@ static VALUE document_initialize(int argc, VALUE *argv, VALUE self) {
 /* document.replace_content!(content) — re-parse from YAML string, keeping the same Ruby object */
 static VALUE document_replace_content(VALUE self, VALUE content) {
   const char *yaml_content = StringValueCStr(content);
-  YerbaParseResult result = yerba_document_parse(yaml_content);
+  YerbaParseResult result = CHECKED(yerba_document_parse(yaml_content));
 
   if (!result.document) {
     VALUE message = make_utf8_string(result.error);
@@ -183,7 +198,7 @@ static VALUE document_replace_content(VALUE self, VALUE content) {
 /* Document.parse(content) */
 static VALUE document_s_parse(VALUE klass, VALUE content) {
   const char *yaml_content = StringValueCStr(content);
-  YerbaParseResult result = yerba_document_parse(yaml_content);
+  YerbaParseResult result = CHECKED(yerba_document_parse(yaml_content));
 
   if (!result.document) {
     VALUE message = make_utf8_string(result.error);
@@ -276,8 +291,8 @@ static VALUE document_bracket(VALUE self, VALUE selector) {
 
   const char *selector_string = StringValueCStr(selector);
 
-  if (yerba_selector_has_wildcard(selector_string)) {
-    char *json = yerba_document_resolve_selectors(document, selector_string);
+  if (CHECKED(yerba_selector_has_wildcard(selector_string))) {
+    char *json = CHECKED(yerba_document_resolve_selectors(document, selector_string));
 
     if (!json) return rb_ary_new();
 
@@ -290,7 +305,7 @@ static VALUE document_bracket(VALUE self, VALUE selector) {
 
     for (long i = 0; i < length; i++) {
       VALUE concrete_selector = rb_ary_entry(resolved, i);
-      YerbaGetResult result = yerba_document_get(document, StringValueCStr(concrete_selector));
+      YerbaGetResult result = CHECKED(yerba_document_get(document, StringValueCStr(concrete_selector)));
       VALUE node = node_from_get_result(result, self, concrete_selector);
 
       if (!NIL_P(node)) rb_ary_push(array, node);
@@ -302,7 +317,7 @@ static VALUE document_bracket(VALUE self, VALUE selector) {
   VALUE concrete_selector = selector;
 
   if (strstr(selector_string, "[-") != NULL) {
-    char *json = yerba_document_resolve_selectors(document, selector_string);
+    char *json = CHECKED(yerba_document_resolve_selectors(document, selector_string));
 
     if (json) {
       VALUE json_string = make_utf8_string(json);
@@ -314,7 +329,7 @@ static VALUE document_bracket(VALUE self, VALUE selector) {
     }
   }
 
-  YerbaGetResult result = yerba_document_get(document, StringValueCStr(selector));
+  YerbaGetResult result = CHECKED(yerba_document_get(document, StringValueCStr(selector)));
 
   return node_from_get_result(result, self, concrete_selector);
 }
@@ -323,20 +338,20 @@ static VALUE document_bracket(VALUE self, VALUE selector) {
 static VALUE document_exists_p(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
 
-  return yerba_document_exists(document, StringValueCStr(selector)) ? Qtrue : Qfalse;
+  return CHECKED(yerba_document_exists(document, StringValueCStr(selector))) ? Qtrue : Qfalse;
 }
 
 /* document.valid_selector?(selector) → true/false */
 static VALUE document_valid_selector_p(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
 
-  return yerba_document_valid_selector(document, StringValueCStr(selector)) ? Qtrue : Qfalse;
+  return CHECKED(yerba_document_valid_selector(document, StringValueCStr(selector))) ? Qtrue : Qfalse;
 }
 
 /* document.source(selector) → raw YAML text of the node at selector */
 static VALUE document_source(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
-  char *text = yerba_document_source(document, StringValueCStr(selector));
+  char *text = CHECKED(yerba_document_source(document, StringValueCStr(selector)));
 
   if (!text) return Qnil;
 
@@ -349,7 +364,7 @@ static VALUE document_source(VALUE self, VALUE selector) {
 /* document.get_value(selector) → parsed Ruby object (Hash/Array/String/Integer/etc) */
 static VALUE document_get_value(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
-  char *json = yerba_document_get_value(document, StringValueCStr(selector));
+  char *json = CHECKED(yerba_document_get_value(document, StringValueCStr(selector)));
 
   if (!json) return Qnil;
 
@@ -367,7 +382,7 @@ static VALUE document_get_value(VALUE self, VALUE selector) {
 /* document.values → the whole document as Ruby objects, cached until the document changes */
 static VALUE document_values(VALUE self) {
   struct Document *document = get_document(self);
-  VALUE generation = ULL2NUM(yerba_document_generation(document));
+  VALUE generation = ULL2NUM(CHECKED(yerba_document_generation(document)));
 
   if (rb_equal(rb_ivar_get(self, rb_intern("values_generation")), generation)) {
     return rb_ivar_get(self, rb_intern("values"));
@@ -383,7 +398,7 @@ static VALUE document_values(VALUE self) {
 
 /* document.native_node_records → [[parent, type, selector, key, value, has_value, location, key_location], ...] */
 static VALUE document_node_records(VALUE self) {
-  YerbaNodeList list = yerba_document_nodes(get_document(self));
+  YerbaNodeList list = CHECKED(yerba_document_nodes(get_document(self)));
   VALUE records = rb_ary_new_capa((long)list.length);
 
   for (size_t i = 0; i < list.length; i++) {
@@ -416,13 +431,13 @@ static VALUE document_node_records(VALUE self) {
 
 /* document.native_generation → changes whenever the document is edited */
 static VALUE document_generation(VALUE self) {
-  return ULL2NUM(yerba_document_generation(get_document(self)));
+  return ULL2NUM(CHECKED(yerba_document_generation(get_document(self))));
 }
 
 /* document.selectors → ["database", "database.host", "tags", "tags[]", ...] */
 static VALUE document_selectors(VALUE self) {
   struct Document *document = get_document(self);
-  char *json = yerba_document_selectors(document);
+  char *json = CHECKED(yerba_document_selectors(document));
 
   if (!json) return rb_ary_new();
 
@@ -435,7 +450,7 @@ static VALUE document_selectors(VALUE self) {
 /* document.keys_at(selector) → ["host", "port", ...] */
 static VALUE document_keys_at(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
-  char *json = yerba_document_keys(document, StringValueCStr(selector));
+  char *json = CHECKED(yerba_document_keys(document, StringValueCStr(selector)));
 
   if (!json) return rb_ary_new();
 
@@ -448,7 +463,7 @@ static VALUE document_keys_at(VALUE self, VALUE selector) {
 /* document.locations(selector) → [Yerba::Location, ...] */
 static VALUE document_locations(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
-  char *json = yerba_document_resolve_selectors(document, StringValueCStr(selector));
+  char *json = CHECKED(yerba_document_resolve_selectors(document, StringValueCStr(selector)));
 
   if (!json) return rb_ary_new();
 
@@ -461,7 +476,7 @@ static VALUE document_locations(VALUE self, VALUE selector) {
 
   for (long i = 0; i < length; i++) {
     VALUE concrete_selector = rb_ary_entry(resolved, i);
-    YerbaGetResult result = yerba_document_get(document, StringValueCStr(concrete_selector));
+    YerbaGetResult result = CHECKED(yerba_document_get(document, StringValueCStr(concrete_selector)));
 
     if (result.error) {
       yerba_get_result_free(result);
@@ -484,7 +499,7 @@ static VALUE document_locations(VALUE self, VALUE selector) {
 /* document.resolve_selectors(selector) → ["[0].speakers[0]", "[0].speakers[1]", ...] */
 static VALUE document_resolve_selectors(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
-  char *json = yerba_document_resolve_selectors(document, StringValueCStr(selector));
+  char *json = CHECKED(yerba_document_resolve_selectors(document, StringValueCStr(selector)));
 
   if (!json) return rb_ary_new();
 
@@ -508,7 +523,7 @@ static VALUE yerba_s_quote_scalar(int argc, VALUE *argv, VALUE self) {
     style = StringValueCStr(style_string);
   }
 
-  char *quoted = yerba_quote_scalar(RSTRING_PTR(value), (size_t)RSTRING_LEN(value), style);
+  char *quoted = CHECKED(yerba_quote_scalar(RSTRING_PTR(value), (size_t)RSTRING_LEN(value), style));
 
   if (quoted == NULL) return value;
 
@@ -522,7 +537,7 @@ static VALUE yerba_s_quote_scalar(int argc, VALUE *argv, VALUE self) {
 /* document.get_quote_style(selector) → :plain, :single, :double, :literal, etc. or nil */
 static VALUE document_get_quote_style(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
-  char *style = yerba_document_get_quote_style(document, StringValueCStr(selector));
+  char *style = CHECKED(yerba_document_get_quote_style(document, StringValueCStr(selector)));
 
   if (style == NULL) return Qnil;
 
@@ -547,7 +562,7 @@ static VALUE document_set_quote_style(VALUE self, VALUE selector, VALUE style) {
     rb_raise(rb_eError, "Invalid quote style (expected Symbol or String)");
   }
 
-  YerbaResult result = yerba_document_set_quote_style(document, StringValueCStr(selector), style_string);
+  YerbaResult result = CHECKED(yerba_document_set_quote_style(document, StringValueCStr(selector), style_string));
 
   check_result(result);
 
@@ -557,7 +572,7 @@ static VALUE document_set_quote_style(VALUE self, VALUE selector, VALUE style) {
 /* document.get_collection_style(selector) → :flow, :block, or nil */
 static VALUE document_get_collection_style(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
-  char *style = yerba_document_get_collection_style(document, StringValueCStr(selector));
+  char *style = CHECKED(yerba_document_get_collection_style(document, StringValueCStr(selector)));
 
   if (style == NULL) return Qnil;
 
@@ -582,7 +597,7 @@ static VALUE document_set_collection_style(VALUE self, VALUE selector, VALUE sty
     rb_raise(rb_eError, "Invalid collection style (expected Symbol or String)");
   }
 
-  YerbaResult result = yerba_document_set_collection_style(document, StringValueCStr(selector), style_string);
+  YerbaResult result = CHECKED(yerba_document_set_collection_style(document, StringValueCStr(selector), style_string));
 
   check_result(result);
 
@@ -592,7 +607,7 @@ static VALUE document_set_collection_style(VALUE self, VALUE selector, VALUE sty
 /* document.get_sequence_indent(selector) → :compact, :indented, or nil */
 static VALUE document_get_sequence_indent(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
-  char *style = yerba_document_get_sequence_indent(document, StringValueCStr(selector));
+  char *style = CHECKED(yerba_document_get_sequence_indent(document, StringValueCStr(selector)));
 
   if (style == NULL) return Qnil;
 
@@ -617,7 +632,7 @@ static VALUE document_set_sequence_indent(VALUE self, VALUE selector, VALUE styl
     rb_raise(rb_eError, "Invalid sequence indent style (expected Symbol or String)");
   }
 
-  YerbaResult result = yerba_document_set_sequence_indent(document, StringValueCStr(selector), style_string);
+  YerbaResult result = CHECKED(yerba_document_set_sequence_indent(document, StringValueCStr(selector), style_string));
 
   check_result(result);
 
@@ -655,7 +670,7 @@ static VALUE document_condition_p(int argc, VALUE *argv, VALUE self) {
 
   check_condition(StringValueCStr(condition), parent_selector[0] != '\0');
 
-  return yerba_document_evaluate_condition(document, parent_selector, StringValueCStr(condition)) ? Qtrue : Qfalse;
+  return CHECKED(yerba_document_evaluate_condition(document, parent_selector, StringValueCStr(condition))) ? Qtrue : Qfalse;
 }
 
 /* document.find(selector, condition: nil, select: nil) */
@@ -678,7 +693,7 @@ static VALUE document_find(int argc, VALUE *argv, VALUE self) {
 
   check_condition(condition, true);
 
-  char *json = yerba_document_find(document, StringValueCStr(selector), condition, select);
+  char *json = CHECKED(yerba_document_find(document, StringValueCStr(selector), condition, select));
 
   if (!json) return rb_ary_new();
 
@@ -765,10 +780,10 @@ static VALUE document_set(int argc, VALUE *argv, VALUE self) {
     VALUE v_if_exists = rb_hash_aref(opts, ID2SYM(rb_intern("if_exists")));
     VALUE v_if_missing = rb_hash_aref(opts, ID2SYM(rb_intern("if_missing")));
 
-    if (RTEST(v_if_exists) && !yerba_document_exists(document, StringValueCStr(selector))) return self;
+    if (RTEST(v_if_exists) && !CHECKED(yerba_document_exists(document, StringValueCStr(selector)))) return self;
 
     if (RTEST(v_if_missing)) {
-      if (yerba_document_exists(document, StringValueCStr(selector))) return self;
+      if (CHECKED(yerba_document_exists(document, StringValueCStr(selector)))) return self;
 
       VALUE insert_opts = rb_hash_new();
       rb_hash_aset(insert_opts, ID2SYM(rb_intern("plain")), rb_hash_aref(opts, ID2SYM(rb_intern("plain"))));
@@ -793,7 +808,7 @@ static VALUE document_set(int argc, VALUE *argv, VALUE self) {
     if (RTEST(v_plain)) plain = true;
   }
 
-  YerbaResult result = yerba_document_set(document, StringValueCStr(selector), typed_value.text, typed_value.length, typed_value.type, plain, all);
+  YerbaResult result = CHECKED(yerba_document_set(document, StringValueCStr(selector), typed_value.text, typed_value.length, typed_value.type, plain, all));
   RB_GC_GUARD(typed_value.owner);
   check_result(result);
 
@@ -834,8 +849,8 @@ static VALUE document_insert(int argc, VALUE *argv, VALUE self) {
 
   struct Document *document = get_document(self);
   YerbaResult result =
-      yerba_document_insert(document, StringValueCStr(selector), typed_value.text, typed_value.length, typed_value.type, plain, style,
-                            before, after, at);
+      CHECKED(yerba_document_insert(document, StringValueCStr(selector), typed_value.text, typed_value.length, typed_value.type, plain, style,
+                            before, after, at));
   RB_GC_GUARD(typed_value.owner);
   check_result(result);
 
@@ -864,7 +879,7 @@ static VALUE document_insert_object(int argc, VALUE *argv, VALUE self) {
   struct Document *document = get_document(self);
   VALUE json_string = rb_funcall(rb_path2class("Yerba::Formatting"), rb_intern("to_json_text"), 1, object);
 
-  YerbaResult result = yerba_document_insert_object(document, StringValueCStr(selector), StringValueCStr(json_string), before, after, at);
+  YerbaResult result = CHECKED(yerba_document_insert_object(document, StringValueCStr(selector), StringValueCStr(json_string), before, after, at));
   check_result(result);
   return self;
 }
@@ -874,7 +889,7 @@ static VALUE document_insert_objects(VALUE self, VALUE selector, VALUE array) {
   struct Document *document = get_document(self);
   VALUE json_string = rb_funcall(rb_path2class("Yerba::Formatting"), rb_intern("to_json_text"), 1, array);
 
-  YerbaResult result = yerba_document_insert_objects(document, StringValueCStr(selector), StringValueCStr(json_string));
+  YerbaResult result = CHECKED(yerba_document_insert_objects(document, StringValueCStr(selector), StringValueCStr(json_string)));
   check_result(result);
 
   return self;
@@ -888,7 +903,7 @@ static VALUE document_delete(int argc, VALUE *argv, VALUE self) {
   struct Document *document = get_document(self);
   if (!should_proceed(document, opts)) return self;
 
-  YerbaResult result = yerba_document_delete(document, StringValueCStr(selector));
+  YerbaResult result = CHECKED(yerba_document_delete(document, StringValueCStr(selector)));
 
   check_result(result);
 
@@ -898,7 +913,7 @@ static VALUE document_delete(int argc, VALUE *argv, VALUE self) {
 /* document.remove(selector, value) */
 static VALUE document_remove(VALUE self, VALUE selector, VALUE value) {
   struct Document *document = get_document(self);
-  YerbaResult result = yerba_document_remove(document, StringValueCStr(selector), StringValueCStr(value));
+  YerbaResult result = CHECKED(yerba_document_remove(document, StringValueCStr(selector), StringValueCStr(value)));
 
   check_result(result);
 
@@ -908,7 +923,7 @@ static VALUE document_remove(VALUE self, VALUE selector, VALUE value) {
 /* document.remove_at(selector, index) */
 static VALUE document_remove_at(VALUE self, VALUE selector, VALUE index) {
   struct Document *document = get_document(self);
-  YerbaResult result = yerba_document_remove_at(document, StringValueCStr(selector), NUM2SIZET(index));
+  YerbaResult result = CHECKED(yerba_document_remove_at(document, StringValueCStr(selector), NUM2SIZET(index)));
 
   check_result(result);
 
@@ -918,7 +933,7 @@ static VALUE document_remove_at(VALUE self, VALUE selector, VALUE index) {
 /* document.rename(source, destination) */
 static VALUE document_rename(VALUE self, VALUE source, VALUE destination) {
   struct Document *document = get_document(self);
-  YerbaResult result = yerba_document_rename(document, StringValueCStr(source), StringValueCStr(destination));
+  YerbaResult result = CHECKED(yerba_document_rename(document, StringValueCStr(source), StringValueCStr(destination)));
 
   check_result(result);
 
@@ -988,7 +1003,7 @@ static VALUE document_sort(int argc, VALUE *argv, VALUE self) {
   const char *missing = NIL_P(missing_value) ? NULL : StringValueCStr(missing_value);
 
   if (!NIL_P(order_csv)) {
-    YerbaResult result = yerba_document_reorder(document, path_string, by ? by : ".", StringValueCStr(order_csv));
+    YerbaResult result = CHECKED(yerba_document_reorder(document, path_string, by ? by : ".", StringValueCStr(order_csv)));
     check_result(result);
 
     RB_GC_GUARD(by_value);
@@ -1004,7 +1019,7 @@ static VALUE document_sort(int argc, VALUE *argv, VALUE self) {
     by = StringValueCStr(by_with_order);
   }
 
-  YerbaResult result = yerba_document_sort(document, path_string, by, case_sensitive, missing);
+  YerbaResult result = CHECKED(yerba_document_sort(document, path_string, by, case_sensitive, missing));
   check_result(result);
 
   RB_GC_GUARD(by_value);
@@ -1025,7 +1040,7 @@ static VALUE document_sort_keys(VALUE self, VALUE selector, VALUE order) {
     order_string = order;
   }
 
-  YerbaResult result = yerba_document_sort_keys(document, StringValueCStr(selector), StringValueCStr(order_string));
+  YerbaResult result = CHECKED(yerba_document_sort_keys(document, StringValueCStr(selector), StringValueCStr(order_string)));
 
   check_result(result);
 
@@ -1052,7 +1067,7 @@ static VALUE document_quote_style(int argc, VALUE *argv, VALUE self) {
   }
 
   struct Document *document = get_document(self);
-  YerbaResult result = yerba_document_quote_style(document, selector, key_style, value_style);
+  YerbaResult result = CHECKED(yerba_document_quote_style(document, selector, key_style, value_style));
 
   check_result(result);
 
@@ -1062,7 +1077,7 @@ static VALUE document_quote_style(int argc, VALUE *argv, VALUE self) {
 /* document.blank_lines(selector, count) */
 static VALUE document_blank_lines(VALUE self, VALUE selector, VALUE count) {
   struct Document *document = get_document(self);
-  YerbaResult result = yerba_document_blank_lines(document, StringValueCStr(selector), NUM2SIZET(count));
+  YerbaResult result = CHECKED(yerba_document_blank_lines(document, StringValueCStr(selector), NUM2SIZET(count)));
 
   check_result(result);
 
@@ -1080,7 +1095,7 @@ static VALUE document_apply_yerbafile(int argc, VALUE *argv, VALUE self) {
   const char *file_path_str = NIL_P(file_path) ? "" : StringValueCStr(file_path);
   const char *yerbafile_path_str = NIL_P(yerbafile_path) ? NULL : StringValueCStr(yerbafile_path);
 
-  YerbaResult result = yerba_document_apply_yerbafile(document, file_path_str, yerbafile_path_str);
+  YerbaResult result = CHECKED(yerba_document_apply_yerbafile(document, file_path_str, yerbafile_path_str));
   check_result(result);
 
   return self;
@@ -1094,7 +1109,7 @@ static VALUE document_validate_schema(int argc, VALUE *argv, VALUE self) {
   struct Document *document = get_document(self);
   const char *selector_str = NIL_P(selector) ? NULL : StringValueCStr(selector);
 
-  char *result = yerba_document_validate_schema(document, StringValueCStr(schema_json), selector_str);
+  char *result = CHECKED(yerba_document_validate_schema(document, StringValueCStr(schema_json), selector_str));
 
   if (!result) return rb_ary_new();
 
@@ -1107,7 +1122,7 @@ static VALUE document_validate_schema(int argc, VALUE *argv, VALUE self) {
 /* document.to_s */
 static VALUE document_to_s(VALUE self) {
   struct Document *document = get_document(self);
-  char *content = yerba_document_to_string(document);
+  char *content = CHECKED(yerba_document_to_string(document));
   VALUE string = make_utf8_string(content);
 
   yerba_string_free(content);
@@ -1149,7 +1164,7 @@ static VALUE document_location(int argc, VALUE *argv, VALUE self) {
   struct Document *document = get_document(self);
   const char *selector_string = NIL_P(selector) ? "" : StringValueCStr(selector);
 
-  YerbaGetResult result = yerba_document_get(document, selector_string);
+  YerbaGetResult result = CHECKED(yerba_document_get(document, selector_string));
 
   if (result.error) {
     yerba_get_result_free(result);
@@ -1244,14 +1259,14 @@ static VALUE located_list_to_ruby(YerbaTypedList result, VALUE document) {
 static VALUE collection_s_get(VALUE self, VALUE pattern, VALUE selector) {
   (void) self;
 
-  return located_list_to_ruby(yerba_glob_get(StringValueCStr(pattern), StringValueCStr(selector)), Qnil);
+  return located_list_to_ruby(CHECKED(yerba_glob_get(StringValueCStr(pattern), StringValueCStr(selector))), Qnil);
 }
 
 /* document.get_all(selector) → [Yerba::Scalar|Map|Sequence, ...] */
 static VALUE document_get_all(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
 
-  return located_list_to_ruby(yerba_document_get_all(document, StringValueCStr(selector)), self);
+  return located_list_to_ruby(CHECKED(yerba_document_get_all(document, StringValueCStr(selector))), self);
 }
 
 /* Collection.find(glob, selector, condition: nil, select: nil) */
@@ -1273,7 +1288,7 @@ static VALUE collection_s_find(int argc, VALUE *argv, VALUE self) {
 
   check_condition(condition, true);
 
-  YerbaTypedList result = yerba_glob_find(StringValueCStr(pattern), StringValueCStr(selector), condition, select);
+  YerbaTypedList result = CHECKED(yerba_glob_find(StringValueCStr(pattern), StringValueCStr(selector), condition, select));
 
   if (!result.json) return rb_ary_new();
 
@@ -1285,7 +1300,7 @@ static VALUE collection_s_find(int argc, VALUE *argv, VALUE self) {
 
 /* Selector.native_parse(selector) → {"relative" => bool, "segments" => [...]} */
 static VALUE selector_s_native_parse(VALUE klass, VALUE selector) {
-  char *json = yerba_selector_parse(StringValueCStr(selector));
+  char *json = CHECKED(yerba_selector_parse(StringValueCStr(selector)));
 
   if (!json) return Qnil;
 
@@ -1297,7 +1312,7 @@ static VALUE selector_s_native_parse(VALUE klass, VALUE selector) {
 
 /* Selector.native_build(segments_json, relative) → selector string */
 static VALUE selector_s_native_build(VALUE klass, VALUE segments_json, VALUE relative) {
-  char *result = yerba_selector_build(StringValueCStr(segments_json), RTEST(relative));
+  char *result = CHECKED(yerba_selector_build(StringValueCStr(segments_json), RTEST(relative)));
 
   if (!result) return rb_str_new_cstr("");
 
@@ -1313,7 +1328,7 @@ static VALUE yerbafile_s_locate(int argc, VALUE *argv, VALUE klass) {
   rb_scan_args(argc, argv, "01", &directory);
 
   const char *dir = NIL_P(directory) ? NULL : StringValueCStr(directory);
-  char *result = yerba_yerbafile_find(dir);
+  char *result = CHECKED(yerba_yerbafile_find(dir));
 
   if (!result) return Qnil;
 
@@ -1321,6 +1336,13 @@ static VALUE yerbafile_s_locate(int argc, VALUE *argv, VALUE klass) {
   yerba_string_free(result);
 
   return path;
+}
+
+/* Yerba.panic_for_test, private */
+static VALUE yerba_s_panic_for_test(VALUE self) {
+  (void) self;
+
+  return CHECKED(yerba_panic_for_test()) ? Qtrue : Qfalse;
 }
 
 void Init_yerba(void) {
@@ -1332,6 +1354,8 @@ void Init_yerba(void) {
   rb_ePathNotFoundError = rb_define_class_under(rb_mYerba, "PathNotFoundError", rb_eError);
   rb_eParseError = rb_define_class_under(rb_mYerba, "ParseError", rb_eError);
   rb_ePathValidationError = rb_define_class_under(rb_mYerba, "PathValidationError", rb_eError);
+  rb_ePanicError = rb_define_class_under(rb_mYerba, "PanicError", rb_eError);
+  rb_define_private_method(rb_singleton_class(rb_mYerba), "panic_for_test", yerba_s_panic_for_test, 0);
 
   VALUE rb_cSelector = rb_define_class_under(rb_mYerba, "Selector", rb_cObject);
   rb_define_private_method(rb_singleton_class(rb_cSelector), "native_parse", selector_s_native_parse, 1);

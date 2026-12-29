@@ -206,10 +206,7 @@ module Yerba
     end
 
     def to_yaml
-      to_hash.map do |key, val|
-        formatted = format_value(val)
-        "#{key}: #{formatted}"
-      end.join("\n")
+      Formatting.to_block_yaml(to_hash)
     end
 
     def inspect
@@ -241,24 +238,15 @@ module Yerba
 
     private
 
-    def format_value(value)
-      case value
-      when Scalar then value.to_yaml
-      when nil then "null"
-      when Float then Formatting.translate_float(value)
-      else value.to_s
-      end
-    end
-
     def coerce_value(value, style: nil)
       case value
       when Array, Hash
         resolved_style = style || :block
 
         if resolved_style == :flow
-          Formatting.to_yaml_value(value)
+          Formatting.to_flow_yaml(value)
         else
-          Formatting.to_block_yaml_value(value)
+          Formatting.to_block_yaml(value)
         end
       else value
       end

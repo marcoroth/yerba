@@ -1,204 +1,226 @@
-use serde_json::Value;
-
+use crate::syntax::{format_scalar_value, is_plain_safe, is_plain_safe_in_flow, is_single_quotable, needs_quoting, needs_quoting_in_flow};
 use crate::QuoteStyle;
+use std::borrow::Cow;
+use yaml_parser::SyntaxKind;
 
 const LITERAL_KEY: &str = "$yerba::private::Literal";
 
-fn literal(value: &Value) -> Option<&str> {
-  match value {
-    Value::Object(map) if map.len() == 1 => map.get(LITERAL_KEY)?.as_str(),
-    _ => None,
-  }
+enum Node<'a> {
+  Literal(Cow<'a, str>),
+  String(&'a str),
+  Sequence(Vec<Node<'a>>),
+  Mapping(Vec<(Node<'a>, Node<'a>)>),
 }
 
-pub fn json_to_yaml_text(value: &Value, quote_style: &QuoteStyle, indent: usize) -> String {
-  match value {
-    Value::Object(map) if literal(value).is_none() => {
-      let prefix = " ".repeat(indent);
+impl<'a> From<&'a serde_json::Value> for Node<'a> {
+  fn from(value: &'a serde_json::Value) -> Self {
+    match value {
+      serde_json::Value::Null => Node::Literal("null".into()),
+      serde_json::Value::Bool(boolean) => Node::Literal(boolean.to_string().into()),
+      serde_json::Value::Number(number) => Node::Literal(format_number(number.to_string()).into()),
+      serde_json::Value::String(string) => Node::String(string),
+      serde_json::Value::Array(array) => Node::Sequence(array.iter().map(Node::from).collect()),
 
-      map
-        .iter()
-        .map(|(k, v)| match v {
-          Value::Array(arr) if arr.is_empty() => format!("{}{}: []", prefix, k),
-
-          Value::Array(arr) => {
-            let items: Vec<String> = arr
-              .iter()
-              .map(|item| match item {
-                Value::Object(_) if literal(item).is_none() => {
-                  let inner = json_to_yaml_text(item, quote_style, indent + 4);
-                  format!("{}  - {}", prefix, inner.trim_start())
-                }
-
-                _ => format!("{}  - {}", prefix, format_yaml_scalar(item, quote_style)),
-              })
-              .collect();
-
-            format!("{}{}:\n{}", prefix, k, items.join("\n"))
-          }
-
-          Value::Object(inner_map) if inner_map.is_empty() => format!("{}{}: {{}}", prefix, k),
-
-          Value::Object(_) if literal(v).is_none() => {
-            let inner = json_to_yaml_text(v, quote_style, indent + 2);
-            format!("{}{}:\n{}", prefix, k, inner)
-          }
-
-          _ => format!("{}{}: {}", prefix, k, format_yaml_scalar(v, quote_style)),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-    }
-
-    Value::Array(array) => {
-      let prefix = " ".repeat(indent);
-
-      array
-        .iter()
-        .map(|item| match item {
-          Value::Object(_) if literal(item).is_none() => {
-            let inner = json_to_yaml_text(item, quote_style, indent + 2);
-            format!("{}- {}", prefix, inner.trim_start())
-          }
-
-          _ => format!("{}- {}", prefix, format_yaml_scalar(item, quote_style)),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-    }
-
-    _ => {
-      let prefix = " ".repeat(indent);
-
-      format!("{}{}", prefix, format_yaml_scalar(value, quote_style))
+      serde_json::Value::Object(map) => match map.get(LITERAL_KEY) {
+        Some(serde_json::Value::String(text)) if map.len() == 1 => Node::Literal(text.into()),
+        _ => Node::Mapping(map.iter().map(|(key, value)| (Node::String(key), Node::from(value))).collect()),
+      },
     }
   }
 }
 
-pub fn yaml_value_to_flow_text(value: &yaml_serde::Value) -> String {
-  match value {
-    yaml_serde::Value::Null => "null".to_string(),
-    yaml_serde::Value::Bool(boolean) => boolean.to_string(),
-    yaml_serde::Value::Number(number) => format_number(&number.to_string()),
+impl<'a> From<&'a yaml_serde::Value> for Node<'a> {
+  fn from(value: &'a yaml_serde::Value) -> Self {
+    match value {
+      yaml_serde::Value::Null => Node::Literal("null".into()),
+      yaml_serde::Value::Bool(boolean) => Node::Literal(boolean.to_string().into()),
+      yaml_serde::Value::Number(number) => Node::Literal(format_number(number.to_string()).into()),
+      yaml_serde::Value::String(string) => Node::String(string),
+      yaml_serde::Value::Sequence(sequence) => Node::Sequence(sequence.iter().map(Node::from).collect()),
+      yaml_serde::Value::Mapping(mapping) => Node::Mapping(mapping.iter().map(|(key, value)| (Node::from(key), Node::from(value))).collect()),
+      yaml_serde::Value::Tagged(tagged) => Node::from(&tagged.value),
+    }
+  }
+}
 
-    yaml_serde::Value::String(string) => {
-      if crate::syntax::needs_quoting_in_flow(string) {
-        crate::syntax::format_scalar_value(string, yaml_parser::SyntaxKind::DOUBLE_QUOTED_SCALAR)
-      } else {
-        string.clone()
+impl Node<'_> {
+  fn is_occupied_collection(&self) -> bool {
+    match self {
+      Node::Sequence(items) => !items.is_empty(),
+      Node::Mapping(entries) => !entries.is_empty(),
+      _ => false,
+    }
+  }
+}
+
+struct Writer<'a> {
+  output: String,
+  quote_style: &'a QuoteStyle,
+  needs_quoting: fn(&str) -> bool,
+}
+
+impl<'a> Writer<'a> {
+  fn new(quote_style: &'a QuoteStyle, needs_quoting: fn(&str) -> bool) -> Self {
+    Writer {
+      output: String::new(),
+      quote_style,
+      needs_quoting,
+    }
+  }
+
+  fn into_block(mut self, node: &Node, indent: usize) -> String {
+    self.indent(indent);
+    self.block(node, indent);
+    self.output
+  }
+
+  fn into_flow(mut self, node: &Node) -> String {
+    self.flow(node);
+    self.output
+  }
+
+  fn indent(&mut self, indent: usize) {
+    for _ in 0..indent {
+      self.output.push(' ');
+    }
+  }
+
+  fn line_break(&mut self, indent: usize) {
+    self.output.push('\n');
+    self.indent(indent);
+  }
+
+  fn block(&mut self, node: &Node, indent: usize) {
+    match node {
+      Node::Sequence(items) if !items.is_empty() => {
+        for (index, item) in items.iter().enumerate() {
+          if index > 0 {
+            self.line_break(indent);
+          }
+
+          self.output.push_str("- ");
+
+          match item {
+            Node::Mapping(_) => self.block(item, indent + 2),
+            _ => self.inline(item),
+          }
+        }
+      }
+
+      Node::Mapping(entries) if !entries.is_empty() => {
+        for (index, (key, value)) in entries.iter().enumerate() {
+          if index > 0 {
+            self.line_break(indent);
+          }
+
+          self.key(key, is_plain_safe);
+          self.output.push(':');
+
+          if value.is_occupied_collection() {
+            self.line_break(indent + 2);
+            self.block(value, indent + 2);
+          } else {
+            self.output.push(' ');
+            self.inline(value);
+          }
+        }
+      }
+
+      _ => self.inline(node),
+    }
+  }
+
+  fn inline(&mut self, node: &Node) {
+    match node {
+      Node::String(string) => self.string(string, self.needs_quoting),
+      _ => self.flow(node),
+    }
+  }
+
+  fn flow(&mut self, node: &Node) {
+    match node {
+      Node::Literal(text) => self.output.push_str(text),
+      Node::String(string) => self.string(string, needs_quoting_in_flow),
+
+      Node::Sequence(items) => {
+        self.output.push('[');
+
+        for (index, item) in items.iter().enumerate() {
+          if index > 0 {
+            self.output.push_str(", ");
+          }
+
+          self.flow(item);
+        }
+
+        self.output.push(']');
+      }
+
+      Node::Mapping(entries) => {
+        self.output.push('{');
+
+        for (index, (key, value)) in entries.iter().enumerate() {
+          if index > 0 {
+            self.output.push_str(", ");
+          }
+
+          self.key(key, is_plain_safe_in_flow);
+          self.output.push_str(": ");
+          self.flow(value);
+        }
+
+        self.output.push('}');
       }
     }
-
-    yaml_serde::Value::Sequence(sequence) => {
-      let items: Vec<String> = sequence.iter().map(yaml_value_to_flow_text).collect();
-
-      format!("[{}]", items.join(", "))
-    }
-
-    yaml_serde::Value::Mapping(mapping) => {
-      let pairs: Vec<String> = mapping
-        .iter()
-        .map(|(key, value)| {
-          let key_string = match key {
-            yaml_serde::Value::String(string) => format_key(string, crate::syntax::is_plain_safe_in_flow),
-            _ => format!("{:?}", key),
-          };
-
-          format!("{}: {}", key_string, yaml_value_to_flow_text(value))
-        })
-        .collect();
-
-      format!("{{{}}}", pairs.join(", "))
-    }
-
-    yaml_serde::Value::Tagged(tagged) => yaml_value_to_flow_text(&tagged.value),
   }
+
+  fn key(&mut self, key: &Node, is_plain_safe: fn(&str) -> bool) {
+    match key {
+      Node::String(string) if is_plain_safe(string) => self.output.push_str(string),
+      Node::String(string) => self.quoted(string, SyntaxKind::DOUBLE_QUOTED_SCALAR),
+      _ => self.flow(key),
+    }
+  }
+
+  fn string(&mut self, string: &str, needs_quoting: fn(&str) -> bool) {
+    match self.quote_style {
+      QuoteStyle::Single if is_single_quotable(string) => self.quoted(string, SyntaxKind::SINGLE_QUOTED_SCALAR),
+      QuoteStyle::Plain if !needs_quoting(string) => self.output.push_str(string),
+      _ => self.quoted(string, SyntaxKind::DOUBLE_QUOTED_SCALAR),
+    }
+  }
+
+  fn quoted(&mut self, string: &str, kind: SyntaxKind) {
+    self.output.push_str(&format_scalar_value(string, kind));
+  }
+}
+
+pub fn json_to_yaml_text(value: &serde_json::Value, quote_style: &QuoteStyle, indent: usize) -> String {
+  Writer::new(quote_style, needs_quoting).into_block(&Node::from(value), indent)
+}
+
+pub fn json_to_yaml_flow_text(value: &serde_json::Value, quote_style: &QuoteStyle) -> String {
+  Writer::new(quote_style, needs_quoting).into_flow(&Node::from(value))
 }
 
 pub fn yaml_value_to_block_text(value: &yaml_serde::Value, indent: usize) -> String {
-  let prefix = " ".repeat(indent);
-
-  match value {
-    yaml_serde::Value::Sequence(sequence) => sequence
-      .iter()
-      .map(|item| match item {
-        yaml_serde::Value::Mapping(_) => {
-          let inner = yaml_value_to_block_text(item, indent + 2);
-          format!("{}- {}", prefix, inner.trim_start())
-        }
-
-        _ => format!("{}- {}", prefix, yaml_value_to_flow_text(item)),
-      })
-      .collect::<Vec<_>>()
-      .join("\n"),
-
-    yaml_serde::Value::Mapping(mapping) => mapping
-      .iter()
-      .map(|(key, value)| {
-        let key_string = match key {
-          yaml_serde::Value::String(string) => format_key(string, crate::syntax::is_plain_safe),
-          _ => format!("{:?}", key),
-        };
-        match value {
-          yaml_serde::Value::Sequence(_) | yaml_serde::Value::Mapping(_) => {
-            let inner = yaml_value_to_block_text(value, indent + 2);
-
-            format!("{}{}:\n{}", prefix, key_string, inner)
-          }
-
-          _ => format!("{}{}: {}", prefix, key_string, yaml_value_to_flow_text(value)),
-        }
-      })
-      .collect::<Vec<_>>()
-      .join("\n"),
-
-    _ => format!("{}{}", prefix, yaml_value_to_flow_text(value)),
-  }
+  Writer::new(&QuoteStyle::Plain, needs_quoting_in_flow).into_block(&Node::from(value), indent)
 }
 
-/// Keys like `1` or `yes` stay plain, since quoting them could change their type.
-fn format_key(key: &str, is_plain_safe: fn(&str) -> bool) -> String {
-  if is_plain_safe(key) {
-    key.to_string()
-  } else {
-    crate::syntax::format_scalar_value(key, yaml_parser::SyntaxKind::DOUBLE_QUOTED_SCALAR)
-  }
+pub fn yaml_value_to_flow_text(value: &yaml_serde::Value) -> String {
+  Writer::new(&QuoteStyle::Plain, needs_quoting_in_flow).into_flow(&Node::from(value))
 }
 
-fn format_number(number: &str) -> String {
+fn format_number(number: String) -> String {
   let Some((mantissa, exponent)) = number.split_once('e') else {
-    return number.to_string();
+    return number;
   };
 
   let point = if mantissa.contains('.') { "" } else { ".0" };
-  let sign = if exponent.starts_with(['+', '-']) { "" } else { "+" };
+  let (sign, digits) = match exponent.strip_prefix('-') {
+    Some(digits) => ('-', digits),
+    None => ('+', exponent.trim_start_matches('+')),
+  };
 
-  format!("{mantissa}{point}e{sign}{exponent}")
-}
-
-fn format_yaml_scalar(value: &Value, quote_style: &QuoteStyle) -> String {
-  match value {
-    Value::Null => "null".to_string(),
-    Value::Bool(boolean) => boolean.to_string(),
-    Value::Number(number) => format_number(&number.to_string()),
-    Value::String(string) => match quote_style {
-      QuoteStyle::Single if crate::syntax::is_single_quotable(string) => {
-        let escaped = string.replace('\'', "''");
-
-        format!("'{}'", escaped)
-      }
-
-      QuoteStyle::Plain if !crate::syntax::needs_quoting(string) => string.clone(),
-
-      _ => crate::syntax::format_scalar_value(string, yaml_parser::SyntaxKind::DOUBLE_QUOTED_SCALAR),
-    },
-
-    Value::Array(array) => {
-      let items: Vec<String> = array.iter().map(|item| format_yaml_scalar(item, quote_style)).collect();
-
-      format!("[{}]", items.join(", "))
-    }
-
-    Value::Object(_) => literal(value).map_or_else(|| format!("{:?}", value), str::to_string),
-  }
+  format!("{mantissa}{point}e{sign}{digits:0>2}")
 }

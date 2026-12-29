@@ -27,7 +27,7 @@ pub use syntax::{
   ScalarValue, YerbaValueType,
 };
 pub use validation::{find_control_characters, ControlCharacter};
-pub use yaml_writer::json_to_yaml_text;
+pub use yaml_writer::{json_to_yaml_flow_text, json_to_yaml_text};
 #[cfg(feature = "cli")]
 pub use yerbafile::Yerbafile;
 

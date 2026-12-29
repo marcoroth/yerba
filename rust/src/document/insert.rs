@@ -76,14 +76,8 @@ impl Document {
       .map(|entry| preceding_whitespace_indent(entry.syntax()))
       .unwrap_or_default();
 
-    let mut new_text = String::new();
-
-    for json_value in json_values {
-      let yaml_text = crate::yaml_writer::json_to_yaml_text(json_value, &quote_style, 0);
-      let new_item = Self::format_sequence_item(&yaml_text, &indent);
-
-      new_text.push_str(&format!("\n{}{}", indent, new_item));
-    }
+    let items = serde_json::Value::Array(json_values.to_vec());
+    let new_text = format!("\n{}", crate::yaml_writer::json_to_yaml_text(&items, &quote_style, indent.len()));
 
     let last_entry = entries.last().unwrap();
 

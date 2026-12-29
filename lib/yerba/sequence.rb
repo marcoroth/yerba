@@ -62,9 +62,11 @@ module Yerba
           document.insert_object(@selector, item.to_hash)
         when Hash
           document.insert_object(@selector, item)
+        when Array, Sequence
+          document.insert_objects(@selector, [item.to_a])
         when Scalar
           document.insert(@selector, item.to_yaml, plain: true)
-        when Integer, Float, true, false, nil
+        when Integer, Float, Date, true, false, nil
           document.insert(@selector, Formatting.to_scalar_value(item), plain: true)
         else
           document.insert(@selector, item.to_s, style: detect_quote_style)
@@ -305,14 +307,7 @@ module Yerba
     alias to_ary to_a
 
     def to_yaml
-      items.map do |item|
-        case item
-        when Scalar then "- #{item.to_yaml}"
-        when Map then "- #{item.to_yaml.gsub("\n", "\n  ")}"
-        when Float then "- #{Formatting.translate_float(item)}"
-        else "- #{item}"
-        end
-      end.join("\n")
+      Formatting.to_block_yaml(items)
     end
 
     def to_s

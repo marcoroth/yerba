@@ -519,6 +519,18 @@ static VALUE yerba_s_quote_scalar(int argc, VALUE *argv, VALUE self) {
   return result;
 }
 
+/* Yerba::Formatting.json_to_yaml(json, flow) → YAML text */
+static VALUE formatting_s_json_to_yaml(VALUE self, VALUE json, VALUE flow) {
+  char *yaml = yerba_json_to_yaml(StringValueCStr(json), RTEST(flow));
+
+  if (!yaml) rb_raise(rb_eError, "could not convert the value to YAML");
+
+  VALUE result = make_utf8_string(yaml);
+  yerba_string_free(yaml);
+
+  return result;
+}
+
 /* document.get_quote_style(selector) → :plain, :single, :double, :literal, etc. or nil */
 static VALUE document_get_quote_style(VALUE self, VALUE selector) {
   struct Document *document = get_document(self);
@@ -1328,6 +1340,9 @@ void Init_yerba(void) {
 
   rb_mYerba = rb_define_module("Yerba");
   rb_define_module_function(rb_mYerba, "quote_scalar", yerba_s_quote_scalar, -1);
+
+  VALUE rb_mFormatting = rb_define_module_under(rb_mYerba, "Formatting");
+  rb_define_singleton_method(rb_mFormatting, "json_to_yaml", formatting_s_json_to_yaml, 2);
   rb_eError = rb_define_class_under(rb_mYerba, "Error", rb_eStandardError);
   rb_ePathNotFoundError = rb_define_class_under(rb_mYerba, "PathNotFoundError", rb_eError);
   rb_eParseError = rb_define_class_under(rb_mYerba, "ParseError", rb_eError);

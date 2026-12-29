@@ -1025,6 +1025,23 @@ pub unsafe extern "C" fn yerba_quote_scalar(value: *const c_char, length: usize,
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn yerba_json_to_yaml(json: *const c_char, flow: bool) -> *mut c_char {
+  let json_string = CStr::from_ptr(json).to_str().unwrap_or("");
+
+  let Ok(value) = serde_json::from_str(json_string) else {
+    return ptr::null_mut();
+  };
+
+  let yaml = if flow {
+    crate::json_to_yaml_flow_text(&value, &QuoteStyle::Plain)
+  } else {
+    crate::json_to_yaml_text(&value, &QuoteStyle::Plain, 0)
+  };
+
+  CString::new(yaml).map(|text| text.into_raw()).unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn yerba_string_free(s: *mut c_char) {
   if !s.is_null() {
     drop(CString::from_raw(s));

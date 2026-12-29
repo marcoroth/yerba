@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "date"
 require "json"
 
 module Yerba
@@ -14,73 +15,39 @@ module Yerba
     end
 
     def self.wrap_literals(value)
+      return value if value.is_a?(String)
+
       case value
       when Hash then value.transform_values { |child| wrap_literals(child) }
       when Array then value.map { |child| wrap_literals(child) }
       when Float then value.finite? ? value : { LITERAL_KEY => translate_float(value) }
       when Integer then JSON_INTEGERS.cover?(value) ? value : { LITERAL_KEY => value.to_s }
+      when Date then { LITERAL_KEY => value.to_s }
+      when Map then wrap_literals(value.to_hash)
+      when Sequence then wrap_literals(value.to_a)
+      when Scalar then wrap_scalar(value)
       else value
       end
     end
 
-    private_class_method :wrap_literals
+    def self.wrap_scalar(scalar)
+      return wrap_literals(scalar.value) unless scalar.value.is_a?(String) && [:single, :double].include?(scalar.quote_style)
+
+      { LITERAL_KEY => scalar.to_yaml }
+    end
+
+    private_class_method :wrap_literals, :wrap_scalar
 
     def self.quote(value, style)
       Yerba.quote_scalar(value.to_s, style)
     end
 
-    def self.to_yaml_value(value)
-      case value
-      when Array
-        return "[]" if value.empty?
-
-        items = value.map { |item| to_yaml_value(item) }
-
-        "[#{items.join(", ")}]"
-      when Hash
-        return "{}" if value.empty?
-
-        pairs = value.map { |key, value| "#{key}: #{to_yaml_value(value)}" }
-
-        "{#{pairs.join(", ")}}"
-      else
-        to_scalar_value(value, style: "flow")
-      end
+    def self.to_flow_yaml(value)
+      json_to_yaml(to_json_text(value), true)
     end
 
-    def self.to_block_yaml_value(value, indent = 0)
-      prefix = "  " * indent
-
-      case value
-      when Array
-        return "[]" if value.empty?
-
-        value.map { |item|
-          if item.is_a?(Hash)
-            inner = to_block_yaml_value(item, indent + 1)
-            "#{prefix}- #{inner.lstrip}"
-          else
-            "#{prefix}- #{to_scalar_value(item)}"
-          end
-        }.join("\n")
-      when Hash
-        return "{}" if value.empty?
-
-        value.map { |key, value|
-          case value
-          when Array, Hash
-            if value.empty?
-              "#{prefix}#{key}: #{to_yaml_value(value)}"
-            else
-              "#{prefix}#{key}:\n#{to_block_yaml_value(value, indent + 1)}"
-            end
-          else
-            "#{prefix}#{key}: #{to_scalar_value(value)}"
-          end
-        }.join("\n")
-      else
-        to_scalar_value(value)
-      end
+    def self.to_block_yaml(value)
+      json_to_yaml(to_json_text(value), false)
     end
 
     def self.to_scalar_value(value, style: nil)
@@ -105,14 +72,9 @@ module Yerba
     end
 
     def self.to_yaml_document(value)
-      case value
-      when Array
-        value.empty? ? "---\n[]\n" : "---\n#{to_block_yaml_value(value)}\n"
-      when Hash
-        value.empty? ? "---\n{}\n" : "---\n#{to_block_yaml_value(value)}\n"
-      else
-        raise ArgumentError, "expected Array or Hash, got #{value.class}"
-      end
+      raise ArgumentError, "expected Array or Hash, got #{value.class}" unless value.is_a?(Array) || value.is_a?(Hash)
+
+      "---\n#{to_block_yaml(value)}\n"
     end
   end
 end

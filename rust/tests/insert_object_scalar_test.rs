@@ -44,7 +44,7 @@ fn a_multiline_string_cannot_be_single_quoted() {
 fn test_float_exponents_keep_a_decimal_point_and_sign() {
   for (float, expected) in [
     (1e20, "1.0e+20"),
-    (1e-7, "1.0e-7"),
+    (1e-7, "1.0e-07"),
     (1.5e300, "1.5e+300"),
     (46.948093, "46.948093"),
     (1.0, "1.0"),

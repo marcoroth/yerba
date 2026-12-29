@@ -78,8 +78,6 @@ class DocumentFloatTest < Minitest::Spec
   end
 
   FLOATS.each do |float, text|
-    next unless float.finite?
-
     test "Sequence#concat keeps #{text} a float" do
       document = Yerba.parse(SOURCE)
       items = [float]
